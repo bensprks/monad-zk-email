@@ -1,0 +1,125 @@
+# Threat model
+
+## What is protected
+
+An account's authority is its post-quantum key: a WOTS+C one-time-signature
+key under an XMSS tree, all Keccak-256. Email is a second, weaker authority
+that can only **replace** that key, only after a **timelock**, and the current
+key can **veto** it during that time.
+
+| authority | can | cannot |
+|---|---|---|
+| current PQ key | everything: transfers, key rotation, veto, change recovery settings, pin or override DKIM keys | |
+| DKIM email from the owner's address | start a key change (enrol or recover) | change the key before the delay; act if vetoed; reuse an email |
+| registry governance | add or rotate a slot's key after its own delay; revoke a key at once | touch an account that overrides the slot; skip the account's delay |
+| anyone | submit a proof; execute after the delay; activate a governance proposal after its delay | alter any field the proof binds |
+
+## RSA is not post-quantum
+
+DKIM keys are RSA-2048. Shor's algorithm breaks RSA, so an adversary with a
+cryptographically relevant quantum computer can sign any email for any domain
+and pass the statement. The design accepts this and limits the damage:
+
+- **Timelock.** Every email-driven change waits `delay` seconds
+  (1 to 90 days, chosen per account).
+- **Veto.** The current PQ key cancels a pending change with
+  `EmailRecoveryModule.veto()`. Wallets must watch for `KeyChangeRequested`
+  and alert the owner. A veto does not depend on RSA.
+- **Opt out.** `setRecoveryModule(address(0))` turns email recovery off. When
+  quantum attacks on RSA-2048 become credible, owners should do this or
+  lengthen the delay.
+
+Residual risks:
+
+- An owner who has lost their PQ key cannot veto, so a forged email wins after
+  the delay. Email recovery exists for exactly this case, so in a world with
+  quantum adversaries it stops being safe.
+- **Enrolment.** An account created with no key yet (to be enrolled by email)
+  has nobody to veto. Until the first key is in place it is only as strong as
+  DKIM. Fund it after enrolment.
+- **Griefing.** A forger can start a new request after each veto. Each costs
+  them a proof and gas, and the owner a veto transaction.
+- **A stolen PQ key wins.** Whoever holds the current key can veto every
+  recovery and move the funds. Email recovery is for a lost key, not a stolen
+  one.
+
+## The email account is the likelier attack
+
+Phishing or a compromised mailbox produces genuine DKIM signatures, no quantum
+computer needed. The defence is the same: timelock plus veto. A mail provider
+(or an insider) can sign anything for its own domain and is in the same
+position.
+
+## Registry trust and DNS key rotation
+
+DKIM keys live in DNS, which contracts cannot read. `DkimKeyRegistry`
+mirrors them:
+
+- **Governance adds or rotates** a (domain, selector) key with a timelock
+  (`governanceDelay`). Anyone activates the proposal once the delay passes.
+  A malicious governance must wait out its own delay **and** each account's
+  delay, so set `governanceDelay` at least as long as the accounts'
+  `MIN_DELAY`.
+- **Revocation is immediate** and applies to every slot and every account
+  override, because a revoked key is assumed compromised. The cost: governance
+  can block email recovery for a domain. The PQ key is unaffected.
+- **Pin.** An account that pins a slot accepts only the key it pinned; a
+  governance rotation stops its recovery until it re-pins (with its PQ key).
+- **Override.** An account can use a key of its own choosing for a slot,
+  independent of governance rotations (but not of revocation).
+- **Rotation mid-timelock.** A request records the key it was proved under.
+  `execute` re-resolves the slot and fails (`DkimKeyChanged`) if the key the
+  account accepts has changed or was revoked. The owner then sends a new email.
+
+DNS rotation in practice: providers publish a new selector and leave old ones
+in DNS for a while, sometimes for years. Governance must:
+
+- add new selectors before providers start signing with them, since there is a
+  delay;
+- revoke keys a provider has retired, especially if the private key may be
+  exposed. Publishing retired DKIM private keys, so that old mail is deniable,
+  has been advocated and practiced; a published key lets anyone forge under that
+  selector;
+- refuse weak keys (see [DKIM pitfalls](dkim-pitfalls.md)). The contract
+  enforces only "exactly 2048 bits, odd"; the off-chain review must check
+  e = 65537, shared factors and known weak-key generators.
+
+## Replay
+
+| attack | stopped by |
+|---|---|
+| same email, same account, again | nullifier (derived from the DKIM signature) and nonce |
+| same email after a veto | nullifier |
+| a second email written for a nonce already used | nonce: the module advances it on every request and every `configure` |
+| email for account A used for account B | account in the command |
+| email used on another chain or module | chain id and module address in the command |
+| old unsent email found later | `expires` in the command |
+| relayer swaps the new key | key in the command |
+
+## Privacy
+
+- The From address is public only as a salted Rescue-24 commitment. The salt
+  must be high-entropy and secret; a guessable salt lets anyone test candidate
+  addresses.
+- The DKIM domain and selector are public, so observers learn the owner's
+  mail provider.
+- The mail provider, the recipient inbox and any relay that sees the email
+  learn the account address from the Subject. Email recovery is not private
+  from them.
+- Hiding rests on the proof system being zero-knowledge. `monad-pq-zk` uses a
+  hiding FRI PCS; its zero-knowledge argument has not had external review, so
+  do not rely on this for production privacy.
+
+## One-time signatures
+
+A WOTS leaf that signs two different messages leaks enough to forge. The
+account refuses a leaf it has accepted before, but that is not enough: a
+signature broadcast and never included still exposes the leaf. Wallets must
+persist the next-leaf counter before signing and give each device its own
+range of leaves. `HashSigAccount` does not implement ERC-1271, because a view
+call cannot mark a leaf used.
+
+## Relayers
+
+Anyone may submit `request` and `execute`. A relayer cannot change a bound
+field; it can only delay or censor, and `expires` bounds the window.

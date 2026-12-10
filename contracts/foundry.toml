@@ -1,0 +1,37 @@
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["lib"]
+solc_version = "0.8.30"
+evm_version = "prague"
+via_ir = true
+optimizer = true
+optimizer_runs = 10_000
+bytecode_hash = "none"
+cbor_metadata = false
+# Monad's gas schedule and limits (128 KiB code, 30M gas per transaction).
+network = "monad"
+fs_permissions = [{ access = "read", path = "./test/fixtures" }]
+
+[profile.default.fuzz]
+runs = 256
+
+[fmt]
+line_length = 110
+tab_width = 4
+bracket_spacing = false
+int_types = "long"
+quote_style = "double"
+number_underscore = "thousands"
+
+[lint]
+lint_on_build = false
+# Intended by design, not findings:
+# - block-timestamp: timelocks and expiries are measured in seconds; validator skew is irrelevant at 1+ day.
+# - arbitrary-send-eth, calls-loop: the account executes its owner's calls.
+# - require-revert-in-loop: name validation reverts on the first bad byte.
+# - missing-zero-check: constructor and owner-chosen addresses; zero is a valid "disabled" value.
+# - uninitialized-local: Solidity zero-initializes locals.
+exclude_lints = ["block-timestamp", "arbitrary-send-eth", "calls-loop", "require-revert-in-loop", "missing-zero-check", "uninitialized-local"]

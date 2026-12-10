@@ -1,0 +1,25 @@
+[package]
+name = "mze-dkim"
+description = "DKIM email parsing, canonicalization and verification, and witness generation for the monad-zk-email statement"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+monad-pq-prover.workspace = true
+p3-field.workspace = true
+base64.workspace = true
+hex.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+rand_chacha = "0.3"
+thiserror.workspace = true
+
+[dev-dependencies]
+rsa = { version = "0.9", default-features = false, features = ["std", "pem", "sha2"] }
+sha2.workspace = true
+rand_chacha = "0.3"

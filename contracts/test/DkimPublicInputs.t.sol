@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.30;
+
+import {Test} from "forge-std/Test.sol";
+import {DkimPublicInputs} from "../src/lib/DkimPublicInputs.sol";
+import {DkimNames} from "../src/lib/DkimNames.sol";
+
+contract DkimPublicInputsHarness {
+    function encode(DkimPublicInputs.Statement memory s) external pure returns (uint32[] memory) {
+        return DkimPublicInputs.encode(s);
+    }
+}
+
+contract DkimPublicInputsTest is Test {
+    DkimPublicInputsHarness internal h = new DkimPublicInputsHarness();
+
+    /// @notice Differential check against the Rust witness generator (`crates/mze-dkim`): same
+    ///         Subject command, command hash and 263-element public-input vector.
+    function test_MatchesRustFixture() public view {
+        string memory j = vm.readFile("test/fixtures/dkim-statement.json");
+        bytes32 newKey = vm.parseJsonBytes32(j, ".newKey");
+        address account = vm.parseJsonAddress(j, ".account");
+        uint256 chainId = vm.parseJsonUint(j, ".chainId");
+        uint256 nonce = vm.parseJsonUint(j, ".nonce");
+        uint256 expiry = vm.parseJsonUint(j, ".expiry");
+        address module = vm.parseJsonAddress(j, ".module");
+
+        bytes memory cmd = DkimPublicInputs.command(newKey, account, chainId, nonce, expiry, module);
+        assertEq(string(cmd), vm.parseJsonString(j, ".command"));
+        bytes32 cmdHash = DkimPublicInputs.commandHash(newKey, account, chainId, nonce, expiry, module);
+        assertEq(cmdHash, vm.parseJsonBytes32(j, ".commandHash"));
+
+        uint32[] memory got = h.encode(
+            DkimPublicInputs.Statement({
+                modulus: vm.parseJsonBytes(j, ".modulus"),
+                domain: bytes(vm.parseJsonString(j, ".domain")),
+                selector: bytes(vm.parseJsonString(j, ".selector")),
+                commitment: vm.parseJsonBytes32(j, ".commitment"),
+                commandHash: cmdHash,
+                nullifier: vm.parseJsonBytes32(j, ".nullifier")
+            })
+        );
+        uint256[] memory want = vm.parseJsonUintArray(j, ".publicInputs");
+        assertEq(got.length, DkimPublicInputs.COUNT);
+        assertEq(want.length, DkimPublicInputs.COUNT);
+        for (uint256 i = 0; i < want.length; ++i) {
+            assertEq(uint256(got[i]), want[i], string.concat("public input ", vm.toString(i)));
+        }
+    }
+
+    /// @notice The 187 limbs recompose to the modulus for any 2048-bit value.
+    function testFuzz_ModulusLimbsRecompose(bytes32[8] memory words) public pure {
+        bytes memory m = abi.encodePacked(words);
+        m[0] = m[0] | 0x80;
+        uint32[] memory limbs = new uint32[](DkimPublicInputs.MODULUS_LIMBS);
+        DkimPublicInputs.writeModulus(limbs, 0, m);
+
+        // Rebuild 8 big-endian words from the limbs.
+        uint256[8] memory w;
+        for (uint256 i = 0; i < DkimPublicInputs.MODULUS_LIMBS; ++i) {
+            assertLt(limbs[i], 1 << 11);
+            for (uint256 b = 0; b < 11; ++b) {
+                uint256 bit = 11 * i + b;
+                if ((limbs[i] >> b) & 1 == 1) {
+                    assertLt(bit, 2048);
+                    w[7 - bit / 256] |= 1 << (bit % 256);
+                }
+            }
+        }
+        for (uint256 k = 0; k < 8; ++k) {
+            bytes32 expected;
+            assembly ("memory-safe") {
+                expected := mload(add(m, add(0x20, mul(k, 0x20))))
+            }
+            assertEq(bytes32(w[k]), expected);
+        }
+    }
+
+    function test_NamePacking() public pure {
+        uint32[] memory out = new uint32[](22);
+        DkimPublicInputs.writeName(out, 0, "abcd");
+        assertEq(out[0], 4);
+        assertEq(out[1], 0x616263);
+        assertEq(out[2], 0x640000);
+        assertEq(out[21], 0);
+    }
+
+    function test_Hash16() public pure {
+        uint32[] memory out = new uint32[](16);
+        DkimPublicInputs.writeHash16(out, 0, bytes32(uint256(0xabcd) << 240 | 0x1234));
+        assertEq(out[0], 0xabcd);
+        assertEq(out[15], 0x1234);
+    }
+
+    function test_DecimalAndZero() public pure {
+        bytes memory c = DkimPublicInputs.command(bytes32(0), address(0), 0, 0, 0, address(0));
+        assertEq(
+            string(c),
+            "monad-zk-email: set key 0x0000000000000000000000000000000000000000000000000000000000000000 for account 0x0000000000000000000000000000000000000000 on chain 0 nonce 0 expires 0 via 0x0000000000000000000000000000000000000000"
+        );
+    }
+
+    function test_NameLimit() public {
+        bytes memory long = new bytes(64);
+        for (uint256 i = 0; i < 64; ++i) {
+            long[i] = "a";
+        }
+        vm.expectRevert(DkimNames.InvalidDkimName.selector);
+        this.writeNameExternal(long);
+    }
+
+    function writeNameExternal(bytes memory name) external pure {
+        uint32[] memory out = new uint32[](22);
+        DkimPublicInputs.writeName(out, 0, name);
+    }
+}
