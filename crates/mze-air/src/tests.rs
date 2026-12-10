@@ -5,6 +5,7 @@ use p3_matrix::dense::RowMajorMatrix;
 use super::fixtures::{FIXTURES, Fixture, fixture};
 use super::layout::*;
 use super::parser::State;
+use super::soundness::Degrees;
 use super::trace::main_trace_with;
 use super::*;
 use monad_pq_prover::air_check;
@@ -187,10 +188,9 @@ fn one_hot(bits: u32) -> bool {
 /// `aux::aux_trace` computes it.
 fn lookup_term(row: &[F]) -> EF {
     let ch = test_challenges();
-    let q = (0..parser::NUM_CLASS_BITS)
-        .fold(F::from_u32(parser::BYTE_SHIFT) * row[BYTE], |acc, k| {
-            acc + F::from_u32(1 << k) * row[IND + k]
-        });
+    let classes = (0..parser::NUM_CLASS_BITS)
+        .fold(F::ZERO, |acc, k| acc + F::from_u32(1 << k) * row[IND + k]);
+    let q = ch[air::CH_GAMMA] * row[BYTE] + classes;
     (ch[air::CH_BETA] - q).inverse() * row[CM]
 }
 
@@ -612,6 +612,20 @@ fn edit(h: &[u8], from: &str, to: &str) -> Vec<u8> {
     let s = String::from_utf8(h.to_vec()).unwrap();
     assert!(s.contains(from));
     s.replacen(from, to, 1).into_bytes()
+}
+
+/// Outside From, a field value may hold any byte but a CR or LF outside CRLF, as `mze-dkim`'s
+/// witness builder requires (`signed_fields_other_than_from_allow_any_byte_but_a_bare_cr`).
+#[test]
+fn parser_other_fields_allow_any_byte_but_a_bare_cr() {
+    let f = fixture(FIXTURES[0].1);
+    let h = &f.input.header;
+    let to = "to:recovery@relay.test";
+    let run = |value: &str| parser::run(&edit(h, to, &format!("to:{value}")));
+    assert!(run("a\u{1}b\u{7f}c\u{e9}\\").is_ok());
+    for value in ["a\rb", "a\r", "a\nb"] {
+        assert!(run(value).is_err(), "{value:?} accepted");
+    }
 }
 
 #[test]
@@ -1142,5 +1156,52 @@ fn mze_dkim_witnesses_match() {
         let (main, pv) = main_trace(&input).unwrap();
         let fails = failures(&main, &pv, 20);
         assert!(fails.is_empty(), "{name}: {fails:#?}");
+    }
+}
+
+/// The challenge phase's degrees, read off the emitted constraints: recurrences multiply an aux cell
+/// by at most `gamma^32` (the RSA and digest word packing), the canonicalization check multiplies
+/// three copies of the token (`(t - rlc(v))` over the three `c=` values), the largest aux-free
+/// term is `gamma^261` (the digest's place in EM), and the lookup has two fractions per row.
+#[test]
+fn aux_soundness_follows_the_constraints() {
+    let d = Degrees::of(&DkimAir::new(), &public::challenge_value_degree);
+    assert_eq!(
+        (d.step, d.constant, d.lookup_fractions),
+        (32, 261, 2),
+        "{d:?}"
+    );
+    assert_eq!(
+        d.coefficients.iter().rposition(Option::is_some),
+        Some(3),
+        "{d:?}"
+    );
+    let (checks, lookup) = d.identities(LOG_HEIGHT);
+    assert_eq!(
+        (checks, lookup),
+        (3 * (261 + (32 << LOG_HEIGHT)), 4 << LOG_HEIGHT)
+    );
+    let bits = d.bits(LOG_HEIGHT);
+    assert!((133.0..134.0).contains(&bits), "{bits}");
+    assert_eq!(DkimAir::new().aux_soundness_bits(LOG_HEIGHT), Some(bits));
+}
+
+/// [`public::challenge_value_degree`] bounds the degree of each challenge value in `gamma`: the
+/// forward difference of one order more vanishes over base-field points.
+#[test]
+fn challenge_value_degrees_hold() {
+    for (_, bytes) in FIXTURES {
+        let f = fixture(bytes);
+        let pv: Vec<F> = f.public_inputs.iter().map(|&x| F::from_u32(x)).collect();
+        for i in 0..3 {
+            let deg = public::challenge_value_degree(i) as usize;
+            let mut v: Vec<EF> = (0..=deg + 1)
+                .map(|x| public::challenge_values(&pv, EF::from_u32(x as u32)).unwrap()[i])
+                .collect();
+            for _ in 0..=deg {
+                v = v.windows(2).map(|w| w[1] - w[0]).collect();
+            }
+            assert_eq!(v, [EF::ZERO], "challenge value {i}");
+        }
     }
 }

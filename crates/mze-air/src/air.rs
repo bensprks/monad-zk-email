@@ -12,11 +12,11 @@ use super::parser::{
     self, ALL_STATES, COLON_TARGETS, Check, DKIM_STATES, NUM_CLASSES, State, Token,
 };
 use super::public::{self, NUM_PUBLIC};
+use super::soundness::Degrees;
 use super::{COMMIT_LEN, NULLIFIER_LEN, PREFIX_COMMIT, PREFIX_NULLIFIER};
 use monad_pq_prover::aux_stark::NonCanonicalPublicInput;
 use monad_pq_prover::rsa2048::chip as rsa_chip;
 use monad_pq_prover::sha256::chip::{self, Selectors};
-use monad_pq_prover::stark_gen::CHALLENGE_BITS;
 use monad_pq_prover::{EF, F};
 
 /// Challenge indices: `gamma` for every random linear combination and polynomial identity, `beta`
@@ -101,12 +101,9 @@ impl monad_pq_prover::aux_stark::AuxAir<F, EF> for DkimAir {
         public::challenge_values(public_values, challenges[CH_GAMMA])
     }
 
-    /// The argument's checks are polynomial identities in `gamma` of degree at most `2^15` (the
-    /// longest Horner sum runs over the trace; RSA identities have degree 373), and the LogUp sum,
-    /// a rational identity in `beta` over `2^14` rows against a 256-entry table. A union bound over
-    /// fewer than `2^9` such identities loses at most `9 + 15 + 1` bits from the challenge field.
+    /// Derived from the emitted constraints by [`crate::soundness::Degrees`].
     fn aux_soundness_bits(&self, log_n: usize) -> Option<f64> {
-        Some(CHALLENGE_BITS as f64 - (log_n + 1 + 1 + 9) as f64)
+        Some(Degrees::of(self, &public::challenge_value_degree).bits(log_n))
     }
 }
 
@@ -367,17 +364,25 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
         start_pins(builder, first, &l);
         start_pins(builder, start.clone(), &n);
 
-        // Byte-class lookup: q = class bits + BYTE_SHIFT * byte against the period-256 table.
-        let q = (0..parser::NUM_CLASS_BITS).fold(c(parser::BYTE_SHIFT) * byte.clone(), |acc, k| {
-            acc + c(1 << k) * l(IND + k)
-        });
-        let table = p(PER_TABLE);
+        // Byte-class lookup of the pair (byte, class bits) against the period-256 table of
+        // (i, class_bits(i)), combined as `class bits + gamma * byte`. `gamma` lies outside the base
+        // field (but with probability 2^-124), so a key equals a table entry only if both components
+        // do: BYTE is a byte and its class bits are exactly `class_bits(BYTE)`.
+        let classes =
+            (0..parser::NUM_CLASS_BITS).fold(E::<AB>::ZERO, |acc, k| acc + c(1 << k) * l(IND + k));
+        let q = x(classes) + gamma.clone() * x(byte.clone());
+        let table = x(p(PER_TABLE)) + gamma.clone() * x(p(PER_BYTE));
         builder.assert_zero_ext(
             (an[A_LOG].clone() - a[A_LOG].clone())
-                * (beta.clone() - x(q.clone()))
-                * (beta.clone() - x(table.clone()))
-                - x(cm.clone()) * (beta.clone() - x(table))
-                + x(l(MULT)) * (beta.clone() - x(q)),
+                * (beta.clone() - q.clone())
+                * (beta.clone() - table.clone())
+                - x(cm.clone()) * (beta.clone() - table)
+                + x(l(MULT)) * (beta.clone() - q),
+        );
+        // One class per byte: implied by the lookup, and assumed by the parser's class sums.
+        builder.assert_zero(
+            cm.clone()
+                * ((0..NUM_CLASSES).fold(E::<AB>::ZERO, |acc, k| acc + l(IND + k)) - one.clone()),
         );
 
         // Subject RLC over the S chain's message bytes (seeded with 1).

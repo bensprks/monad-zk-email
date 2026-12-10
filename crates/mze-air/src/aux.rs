@@ -51,7 +51,8 @@ pub fn aux_trace(main: &RowMajorMatrix<F>, cv: &[EF], challenges: &[EF]) -> RowM
             .fold(EF::ONE, |acc, &b| acc * gamma + F::from_u32(u32::from(b)))
     };
     let (r_from, r_subj) = (rlc(b"from"), rlc(b"subject"));
-    let table = &periodic_columns()[PER_TABLE];
+    let periodic = periodic_columns();
+    let (table, table_byte) = (&periodic[PER_TABLE], &periodic[PER_BYTE]);
 
     let h = main.height();
     let w = main.width();
@@ -62,12 +63,10 @@ pub fn aux_trace(main: &RowMajorMatrix<F>, cv: &[EF], challenges: &[EF]) -> RowM
     let mut log_terms = Vec::with_capacity(2 * h);
     for i in 0..h {
         let r = row(i);
-        let q = (0..parser::NUM_CLASS_BITS)
-            .fold(F::from_u32(parser::BYTE_SHIFT) * r[BYTE], |acc, k| {
-                acc + F::from_u32(1 << k) * r[IND + k]
-            });
-        log_terms.push(beta - q);
-        log_terms.push(beta - table[i % BLOCK]);
+        let classes = (0..parser::NUM_CLASS_BITS)
+            .fold(F::ZERO, |acc, k| acc + F::from_u32(1 << k) * r[IND + k]);
+        log_terms.push(beta - (gamma * r[BYTE] + classes));
+        log_terms.push(beta - (gamma * table_byte[i % BLOCK] + table[i % BLOCK]));
     }
     let inv = p3_field::batch_multiplicative_inverse(&log_terms);
 

@@ -10,6 +10,7 @@ pub mod fixtures;
 pub mod layout;
 pub mod parser;
 pub mod public;
+pub mod soundness;
 pub use monad_pq_prover::rsa2048::arith as rsa;
 #[cfg(test)]
 mod tests;

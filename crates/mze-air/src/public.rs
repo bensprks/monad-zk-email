@@ -16,6 +16,7 @@ use monad_pq_prover::sha256::chip;
 use monad_pq_prover::{EF, F};
 use p3_field::{PrimeCharacteristicRing, PrimeField32};
 
+use super::air::{CV_DOMAIN, CV_N, CV_SELECTOR};
 use super::rsa::{LIMB_BITS, LIMBS, MODULUS_BYTES};
 
 pub const OFF_MODULUS: usize = 0;
@@ -90,6 +91,16 @@ pub fn public_inputs(
     out.extend(limbs16(nullifier));
     assert_eq!(out.len(), NUM_PUBLIC);
     out
+}
+
+/// The `gamma`-degree of challenge value `i`: `N(gamma)` has `LIMBS` coefficients, and a name's
+/// Horner sum, seeded with 1, one step per byte.
+pub fn challenge_value_degree(i: usize) -> u64 {
+    match i {
+        CV_N => LIMBS as u64 - 1,
+        CV_DOMAIN | CV_SELECTOR => MAX_NAME as u64,
+        _ => panic!("no challenge value {i}"),
+    }
 }
 
 /// `[N(gamma), RLC(domain), RLC(selector)]` with `RLC(b) = gamma^len + sum b_i gamma^(len-1-i)`,

@@ -164,6 +164,14 @@ involved.
   (one cold account access plus `EXTCODECOPY` to read, instead of eight cold
   `SLOAD`s) and the module splits it into 187 limbs, word by word. The
   public inputs are written straight into the verifier's calldata.
+- **The verifier reads no state.** `DkimChallengeValues._challengeValues`
+  computes N(γ) and the domain and selector RLCs from the 279 public inputs,
+  the challenges and constants only, and rejects non-canonical inputs. It
+  never reads `DkimKeyRegistry` or any other storage or account: it is
+  `pure`, and `test_ChallengeValuesReadOnlyTheirArguments` records no
+  storage or account access during a call. Which modulus a proof may use is
+  decided by the module, which reads the registry and writes the limbs into
+  the public inputs.
 - **One pending change per account.** A second request waits for execute or
   veto, unless the first can no longer execute. This keeps state small (three
   storage slots) and the owner's view simple.

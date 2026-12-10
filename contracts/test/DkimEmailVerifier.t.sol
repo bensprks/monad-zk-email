@@ -3,6 +3,7 @@ pragma solidity ^0.8.30;
 
 // forge-lint: disable-start(unsafe-typecast)
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {stdJson} from "forge-std/StdJson.sol";
 import {EF5, KoalaBear5} from "monad-pq-zk/fields/KoalaBear5.sol";
 import {IStarkVerifier} from "monad-pq-zk/interfaces/IStarkVerifier.sol";
@@ -144,6 +145,26 @@ contract DkimEmailVerifierTest is Test {
         (, uint32[] memory pis1,) = _loadAt(1);
         vm.expectRevert();
         verifier.verify(pis1, proof);
+    }
+
+    /// @dev The hook is `pure`, so the compiler rejects storage, account and environment reads in
+    ///      it. This checks the compiled code too: a call touches no storage and reaches no account.
+    function test_ChallengeValuesReadOnlyTheirArguments() public {
+        (, uint32[] memory pis,) = _loadAt(0);
+        DkimHookProbe probe = new DkimHookProbe();
+        EF5[] memory ch = new EF5[](2);
+        ch[0] = EF5.wrap(0x1234567);
+        ch[1] = EF5.wrap(0x89abcde);
+        uint256[] memory pv = _wide(pis);
+        vm.startStateDiffRecording();
+        probe.challengeValues(pv, ch);
+        Vm.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
+        assertGt(accesses.length, 0);
+        for (uint256 i = 0; i < accesses.length; ++i) {
+            assertEq(accesses[i].accessor, address(this));
+            assertEq(accesses[i].account, address(probe));
+            assertEq(accesses[i].storageAccesses.length, 0);
+        }
     }
 
     function test_RejectsNonCanonicalPublicInputs() public {

@@ -191,10 +191,12 @@ pub const LEN_ROW: usize = 40;
 
 /// SHA chip periodic columns come first (`chip::periodic_columns` order).
 pub const PER_SHA: usize = 0;
-/// Byte-class table: `class_bits(i) + BYTE_SHIFT * i` on row `i`.
+/// Byte-class table: `class_bits(i)` on row `i`.
 pub const PER_TABLE: usize = chip::NUM_PERIODIC;
+/// The byte of each table row: `i` on row `i`.
+pub const PER_BYTE: usize = PER_TABLE + 1;
 /// EM limb corrections `0x7ff - em_k` on rows `0..163` (sparse).
-pub const PER_EMD: usize = PER_TABLE + 1;
+pub const PER_EMD: usize = PER_BYTE + 1;
 /// Sparse one-hots (period 256), in [`ONE_HOT_ROWS`] order.
 pub const PER_E: usize = PER_EMD + 1;
 pub const ONE_HOT_ROWS: [usize; 13] = [0, 39, 40, 62, 63, 64, 162, 163, 186, 187, 194, 195, 255];
@@ -241,13 +243,10 @@ pub fn periodic_columns() -> Vec<Vec<F>> {
     let mut cols = chip::periodic_columns();
     cols.push(
         (0..BLOCK)
-            .map(|i| {
-                F::from_u32(
-                    super::parser::class_bits(i as u8) + super::parser::BYTE_SHIFT * i as u32,
-                )
-            })
+            .map(|i| F::from_u32(super::parser::class_bits(i as u8)))
             .collect(),
     );
+    cols.push((0..BLOCK).map(|i| F::from_u32(i as u32)).collect());
     let em = em_limbs();
     cols.push(
         (0..BLOCK)

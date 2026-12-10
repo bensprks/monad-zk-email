@@ -34,8 +34,6 @@ pub const SPEC: usize = 17;
 pub const NUM_CLASSES: usize = 18;
 pub const UP: usize = 18;
 pub const NUM_CLASS_BITS: usize = 19;
-/// The lookup key of a byte is its class bits plus `BYTE_SHIFT * byte`.
-pub const BYTE_SHIFT: u32 = 1 << NUM_CLASS_BITS;
 
 pub fn class_of(b: u8) -> usize {
     match b {
