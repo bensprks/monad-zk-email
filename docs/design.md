@@ -147,7 +147,9 @@ involved.
   commitment, 2 for the nullifier) and no second hash. An earlier layout used
   `monad-pq-zk`'s Rescue-24, which cost about 1.86M of the verifier's gas;
   with SHA-256 on the existing rows the verifier went from 11.2M to 9.5M
-  charged gas (both measured in `monad-pq-zk`). The price is a smaller
+  charged gas (both measured in `monad-pq-zk`). With program-mode constraint
+  evaluation, `DkimEmail100Verifier` measures 8.58M in this repository
+  ([gas](gas.md)). The price is a smaller
   header budget: the Subject and signed headers share 40 SHA-256 blocks, which
   leaves 2295 bytes of signed headers next to the standard command.
 - **Hashes.** Long-lived state uses full 32-byte Keccak-256, SHA-256, or
