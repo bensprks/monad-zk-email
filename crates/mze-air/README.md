@@ -78,7 +78,7 @@ All figures are measured on `monad-pq-zk` tag `dkim-pin-7b1f260` (see the root `
 
 Arity 8 and a final polynomial of 8 throughout; the runtime is 85,706 B for every profile. The production profile's soundness terms (proven bits, `p3-security`): FRI low-degree test 100.37, batching 100.39, DEEP-ALI 127.66, AIR 136.82, Merkle collision 128; without grinding the first four are 76.98, 84.50, 122.36 and 131.52. The challenge phase adds about 129 bits (below).
 
-**Browser (measured in `monad-pq-zk` on the same AIR).** Chrome 159 on the same M3 Max, wasm32 with SIMD, 4 Web Workers, streaming prover: 13.9 s and 305 MiB for the production profile (it misses the 10 s desktop target and is kept as the server-side option), 9.3 s and 212 MiB for `lb6 q26`, 6.4 s and 212 MiB for `lb3 q52`. With 16 workers every profile takes about 70 s; per-row allocations in `DkimAir::eval` are the suspected cause. No mobile device was tested.
+**Browser (measured in `monad-pq-zk` on the same AIR).** Chrome 159 on the same M3 Max, wasm32 with SIMD, 4 Web Workers, streaming prover: 13.9 s and 305 MiB for the production profile (it misses the 10 s desktop target and is kept as the server-side option), 9.4 s and 212 MiB for `lb6 q26`, 6.5 s and 212 MiB for `lb3 q52` (medians of 3). With 16 workers every profile takes 66 to 72 s; per-row allocations in `DkimAir::eval` are the suspected cause. No mobile device was tested.
 
 ## Limits
 

@@ -133,7 +133,7 @@ on an Apple M3 Max (median of 3, peak RSS over all runs):
 - **Browser.** `monad-pq-zk` measured the same AIR in Chrome 159 on the same
   machine (wasm32 with SIMD, 4 Web Workers): 13.9 s for the production
   profile, above the 10 s desktop target, so it is a server-side option;
-  9.3 s for `lb6 q26` and 6.4 s for `lb3 q52`. No mobile device was tested.
+  9.4 s for `lb6 q26` and 6.5 s for `lb3 q52` (medians of 3). No mobile device was tested.
 - **Before.** The layout-v1 verifier, with the commitment and nullifier in
   Rescue-24, measured 11.2M in `monad-pq-zk`; layout v2 before
   program-mode constraint evaluation measured 9.5M there.
