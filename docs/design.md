@@ -51,9 +51,19 @@ hash is ever on chain. The SDK computes it (`randomSalt`, `emailCommitment`).
    the account accepts for (d, s), rebuilds the command from chain state
    (`block.chainid`, the account's nonce, its own address), checks the proof,
    spends the nullifier, advances the nonce and records the pending change.
-4. After `delay`, anyone calls `module.execute(account)`. It re-resolves the
-   DKIM key and fails if it changed or was revoked, then sets the new key.
-   The account starts a new key epoch and a fresh leaf bitmap.
+   The timelock is the account's `delay` for a recovery, and the fixed
+   `ENROL_DELAY` for an enrolment (no key, hence no veto).
+4. After the timelock, and within `EXECUTION_WINDOW`, anyone calls
+   `module.execute(account)`. It re-resolves the DKIM key; if the key changed
+   or was revoked, or the window passed, it drops the request. Otherwise it
+   sets the new key, and the account starts a new key epoch and a fresh leaf
+   bitmap.
+
+**Liveness.** A request that can no longer execute never blocks the account:
+`execute` drops it, and `request` replaces it. Removing the module drops the
+pending change too (`onModuleRemoved`). `test/invariant` checks that an
+account with email recovery enabled can always be recovered by a fresh email
+once governance serves the slot an unrevoked key.
 
 **Veto.** The account (its current key, through a user operation) calls
 `module.veto()`.
@@ -85,9 +95,11 @@ involved.
 - **Modulus as public input.** The verifier needs N in the clear to evaluate
   N(γ). The registry stores each modulus once as the code of a data contract
   (one cold account access plus `EXTCODECOPY` to read, instead of eight cold
-  `SLOAD`s) and the module splits it into 187 limbs.
+  `SLOAD`s) and the module splits it into 187 limbs, word by word. The
+  public inputs are written straight into the verifier's calldata.
 - **One pending change per account.** A second request waits for execute or
-  veto. This keeps state small and the owner's view simple.
+  veto, unless the first can no longer execute. This keeps state small (three
+  storage slots) and the owner's view simple.
 - **Nonce advances on every request and `configure`.** An email is valid for
   exactly one nonce, so a vetoed or superseded email is dead.
 

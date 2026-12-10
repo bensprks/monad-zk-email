@@ -20,8 +20,11 @@ DKIM keys are RSA-2048. Shor's algorithm breaks RSA, so an adversary with a
 cryptographically relevant quantum computer can sign any email for any domain
 and pass the statement. The design accepts this and limits the damage:
 
-- **Timelock.** Every email-driven change waits `delay` seconds
-  (1 to 90 days, chosen per account).
+- **Timelock.** A recovery waits `delay` seconds (1 to 90 days, chosen per
+  account). An enrolment (no key yet) waits the fixed `ENROL_DELAY` (1 day):
+  with no key there is no veto, so a longer per-account delay would only slow
+  the owner down; the fixed delay leaves registry governance and watchers a
+  window to revoke a compromised DKIM key, which drops the request.
 - **Veto.** The current PQ key cancels a pending change with
   `EmailRecoveryModule.veto()`. Wallets must watch for `KeyChangeRequested`
   and alert the owner. A veto does not depend on RSA.
@@ -36,9 +39,15 @@ Residual risks:
   quantum adversaries it stops being safe.
 - **Enrolment.** An account created with no key yet (to be enrolled by email)
   has nobody to veto. Until the first key is in place it is only as strong as
-  DKIM. Fund it after enrolment.
+  DKIM, plus governance's chance to revoke during `ENROL_DELAY`. Fund it after
+  enrolment.
 - **Griefing.** A forger can start a new request after each veto. Each costs
   them a proof and gas, and the owner a veto transaction.
+- **Stale requests.** A pending change can execute only within
+  `EXECUTION_WINDOW` (7 days) after its timelock; after that `execute` drops
+  it and a new email replaces it. Removing the module (`setRecoveryModule`)
+  drops the pending change and advances the nonce, so re-enabling the module
+  never revives an old request or an email written before.
 - **A stolen PQ key wins.** Whoever holds the current key can veto every
   recovery and move the funds. Email recovery is for a lost key, not a stolen
   one.
@@ -68,8 +77,15 @@ mirrors them:
 - **Override.** An account can use a key of its own choosing for a slot,
   independent of governance rotations (but not of revocation).
 - **Rotation mid-timelock.** A request records the key it was proved under.
-  `execute` re-resolves the slot and fails (`DkimKeyChanged`) if the key the
-  account accepts has changed or was revoked. The owner then sends a new email.
+  If the key the account accepts has changed or was revoked, the request is
+  dead: `execute` drops it (`KeyChangeDropped`) instead of applying it, and a
+  new email under the current key replaces it at once. The account is never
+  left with a request that can neither execute nor be replaced.
+- **Pin or override, then revocation.** An account pinned to, or overriding
+  with, a key that governance later revokes cannot recover by email until its
+  PQ key changes the policy. That is the point of pinning (governance cannot
+  swap the key), so an owner who pins should keep the PQ key safe or
+  re-pin promptly.
 
 DNS rotation in practice: providers publish a new selector and leave old ones
 in DNS for a while, sometimes for years. Governance must:

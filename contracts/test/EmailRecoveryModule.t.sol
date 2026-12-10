@@ -25,9 +25,11 @@ contract EmailRecoveryModuleTest is Base {
         submit(email(account, KEY1));
         EmailRecoveryModule.Pending memory p = module.pendingOf(address(account));
         assertEq(p.newKey, KEY1);
-        assertEq(p.executeAfter, vm.getBlockTimestamp() + RECOVERY_DELAY);
+        // No key, so no veto: the account's delay does not apply, only the fixed enrolment delay.
+        assertEq(p.executeAfter, vm.getBlockTimestamp() + module.ENROL_DELAY());
+        assertEq(p.expiresAt, p.executeAfter + module.EXECUTION_WINDOW());
 
-        vm.warp(vm.getBlockTimestamp() + RECOVERY_DELAY);
+        vm.warp(vm.getBlockTimestamp() + module.ENROL_DELAY());
         module.execute(address(account));
         assertEq(account.signerKey(), KEY1);
         assertEq(account.keyEpoch(), 1);
@@ -255,15 +257,20 @@ contract EmailRecoveryModuleTest is Base {
 
     // ---------------------------------------------------------------- DKIM key lifecycle
 
-    function test_DkimKeyRotationMidTimelockBlocksExecute() public {
+    function test_DkimKeyRotationMidTimelockDropsRequest() public {
         HashSigAccount account = newAccount(KEY0, "rotate");
         submit(email(account, KEY1));
         registry.proposeKey(DOMAIN, SELECTOR, modulus2);
         vm.warp(vm.getBlockTimestamp() + GOV_DELAY);
         registry.activateKey(slotId);
         vm.warp(vm.getBlockTimestamp() + RECOVERY_DELAY);
-        vm.expectRevert(EmailRecoveryModule.DkimKeyChanged.selector);
+        vm.expectEmit(address(module));
+        emit EmailRecoveryModule.KeyChangeDropped(
+            address(account), KEY1, EmailRecoveryModule.DropReason.DkimKeyChanged
+        );
         module.execute(address(account));
+        assertEq(account.signerKey(), KEY0);
+        assertEq(module.pendingOf(address(account)).executeAfter, 0);
     }
 
     function test_RevokedKeyRejectedAtRequest() public {
@@ -273,13 +280,17 @@ contract EmailRecoveryModuleTest is Base {
         submitReverts(e, DkimKeyRegistry.KeyIsRevoked.selector);
     }
 
-    function test_RevokedMidTimelockBlocksExecute() public {
+    function test_RevokedMidTimelockDropsRequest() public {
         HashSigAccount account = newAccount(KEY0, "revoked-mid");
         submit(email(account, KEY1));
         registry.revokeKey(keccak256(modulus1));
         vm.warp(vm.getBlockTimestamp() + RECOVERY_DELAY);
-        vm.expectRevert(DkimKeyRegistry.KeyIsRevoked.selector);
+        vm.expectEmit(address(module));
+        emit EmailRecoveryModule.KeyChangeDropped(
+            address(account), KEY1, EmailRecoveryModule.DropReason.DkimKeyChanged
+        );
         module.execute(address(account));
+        assertEq(account.signerKey(), KEY0);
     }
 
     function test_UnregisteredSlotReverts() public {
@@ -330,6 +341,36 @@ contract EmailRecoveryModuleTest is Base {
         assertEq(account.signerKey(), KEY1);
     }
 
+    // ---------------------------------------------------------------- verifier calldata
+
+    /// The hand-built verifier call is byte-for-byte the ABI encoder's, for proofs of any length.
+    function testFuzz_VerifierCalldataIsStandardAbi(bytes memory proof) public {
+        CalldataEcho echo = new CalldataEcho();
+        EmailRecoveryModule m = new EmailRecoveryModule(IDkimEmailVerifier(address(echo)), registry);
+        HashSigAccount account = factory.createAccount(
+            KEY0,
+            address(m),
+            abi.encodeCall(EmailRecoveryModule.configure, (commitment, RECOVERY_DELAY)),
+            "abi"
+        );
+        EmailRecoveryModule.Request memory r = EmailRecoveryModule.Request({
+            account: address(account),
+            domain: DOMAIN,
+            selector: SELECTOR,
+            newKey: KEY1,
+            expiry: uint64(vm.getBlockTimestamp() + 1 days),
+            nullifier: keccak256("abi")
+        });
+        uint32[] memory inputs = m.publicInputs(
+            r, commitment, m.configOf(address(account)).nonce, registry.keyInfo(keccak256(modulus1)).pointer
+        );
+        bytes memory expected = abi.encodeCall(IStarkVerifier.verify, (inputs, proof));
+        vm.expectRevert(
+            abi.encodeWithSelector(CalldataEcho.Echo.selector, keccak256(expected), expected.length)
+        );
+        m.request(r, proof);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     function _hex32(bytes32 v) internal pure returns (string memory) {
@@ -348,5 +389,18 @@ contract EmailRecoveryModuleTest is Base {
             out[i] = s[2 + 64 - 2 * n + i];
         }
         return string(out);
+    }
+}
+
+/// @notice A stand-in verifier that reverts with the hash and length of the calldata it received.
+contract CalldataEcho {
+    error Echo(bytes32 dataHash, uint256 length);
+
+    function publicInputLayout() external pure returns (bytes32) {
+        return keccak256("monad-zk-email.dkim-public-inputs.v2");
+    }
+
+    fallback() external {
+        revert Echo(keccak256(msg.data), msg.data.length);
     }
 }

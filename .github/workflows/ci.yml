@@ -23,6 +23,26 @@ jobs:
       - run: forge lint --report-unused-suppressions
       - run: forge test -vv
 
+  halmos:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.9.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install pinned Halmos and solvers
+        run: pip install --no-cache-dir halmos==0.3.3 z3-solver==4.12.6.0 yices-solver==2.6.4.post23
+      - name: Symbolic checks (DkimPublicInputs encoders)
+        run: halmos --contract DkimPublicInputsSymbolicTest
+
   rust:
     runs-on: ubuntu-latest
     steps:

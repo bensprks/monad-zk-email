@@ -4,6 +4,7 @@ pragma solidity ^0.8.30;
 import {Test} from "forge-std/Test.sol";
 import {DkimPublicInputs} from "../src/lib/DkimPublicInputs.sol";
 import {DkimNames} from "../src/lib/DkimNames.sol";
+import {DkimPublicInputsRef} from "./reference/DkimPublicInputsRef.sol";
 
 contract DkimPublicInputsHarness {
     function encode(DkimPublicInputs.Statement memory s) external pure returns (uint32[] memory) {
@@ -112,6 +113,63 @@ contract DkimPublicInputsTest is Test {
             }
             assertEq(bytes32(w[k]), expected);
         }
+    }
+
+    // ---------------------------------------------------------------- optimized vs reference
+
+    function testFuzz_ModulusMatchesReference(bytes32[8] memory words) public pure {
+        bytes memory m = abi.encodePacked(words);
+        uint32[] memory got = new uint32[](DkimPublicInputs.MODULUS_LIMBS);
+        DkimPublicInputs.writeModulus(got, 0, m);
+        assertEq(abi.encode(got), abi.encode(DkimPublicInputsRef.modulusLimbs(m)));
+    }
+
+    function testFuzz_NameMatchesReference(uint256 seed, uint256 len) public pure {
+        bytes memory alphabet = "abcdefghijklmnopqrstuvwxyz0123456789-._";
+        len = bound(len, 1, DkimNames.MAX_BYTES);
+        bytes memory name = new bytes(len);
+        for (uint256 i = 0; i < len; ++i) {
+            name[i] = alphabet[uint256(keccak256(abi.encode(seed, i))) % alphabet.length];
+        }
+        uint32[] memory got = new uint32[](22);
+        DkimPublicInputs.writeName(got, 0, name);
+        assertEq(abi.encode(got), abi.encode(DkimPublicInputsRef.name(name)));
+    }
+
+    function testFuzz_NameIgnoresBytesPastItsEnd(uint256 len, bytes32 junk) public pure {
+        len = bound(len, 1, DkimNames.MAX_BYTES);
+        bytes memory name = new bytes(64);
+        for (uint256 i = 0; i < 64; ++i) {
+            name[i] = i < len ? bytes1("a") : junk[i % 32];
+        }
+        assembly ("memory-safe") {
+            mstore(name, len)
+        }
+        uint32[] memory got = new uint32[](22);
+        DkimPublicInputs.writeName(got, 0, name);
+        assertEq(abi.encode(got), abi.encode(DkimPublicInputsRef.name(name)));
+    }
+
+    function testFuzz_InvalidNameByteRejected(uint8 c) public {
+        bool allowed =
+            (c >= 0x61 && c <= 0x7a) || (c >= 0x30 && c <= 0x39) || c == 0x2d || c == 0x2e || c == 0x5f;
+        bytes memory name = abi.encodePacked("ab", bytes1(c), "cd");
+        if (!allowed) vm.expectRevert(DkimNames.InvalidDkimName.selector);
+        this.writeNameExternal(name);
+    }
+
+    function testFuzz_CommandMatchesReference(
+        bytes32 newKey,
+        address account,
+        uint256 chainId,
+        uint256 nonce,
+        uint256 expiry,
+        address module
+    ) public pure {
+        assertEq(
+            DkimPublicInputs.command(newKey, account, chainId, nonce, expiry, module),
+            DkimPublicInputsRef.command(newKey, account, chainId, nonce, expiry, module)
+        );
     }
 
     function test_NamePacking() public pure {

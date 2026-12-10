@@ -12,15 +12,22 @@ library DkimNames {
 
     error InvalidDkimName();
 
+    /// @dev Bit c is set for each allowed byte c: `-` `.` `0`-`9` `_` `a`-`z`.
+    uint256 internal constant ALLOWED =
+        (((1 << 26) - 1) << 0x61) | (1 << 0x5f) | (((1 << 10) - 1) << 0x30) | (1 << 0x2e) | (1 << 0x2d);
+
     /// @notice Reverts unless `name` is in canonical form.
     function validate(bytes memory name) internal pure {
         uint256 n = name.length;
         if (n == 0 || n > MAX_BYTES) revert InvalidDkimName();
-        for (uint256 i = 0; i < n; ++i) {
-            bytes1 c = name[i];
-            bool ok = (c >= "a" && c <= "z") || (c >= "0" && c <= "9") || c == "-" || c == "." || c == "_";
-            if (!ok) revert InvalidDkimName();
+        bool ok = true;
+        assembly ("memory-safe") {
+            let p := add(name, 0x20)
+            for { let i := 0 } lt(i, n) { i := add(i, 1) } {
+                ok := and(ok, and(shr(byte(0, mload(add(p, i))), ALLOWED), 1))
+            }
         }
+        if (!ok) revert InvalidDkimName();
     }
 
     /// @notice Registry slot of a (domain, selector) pair. Validates both names.

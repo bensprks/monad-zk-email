@@ -4,6 +4,7 @@ pragma solidity ^0.8.30;
 import {DkimKeyRegistry} from "./DkimKeyRegistry.sol";
 import {IDkimEmailVerifier} from "./interfaces/IDkimEmailVerifier.sol";
 import {IRecoverableAccount} from "./interfaces/IAccount.sol";
+import {IStarkVerifier} from "monad-pq-zk/interfaces/IStarkVerifier.sol";
 import {DkimNames} from "./lib/DkimNames.sol";
 import {DkimPublicInputs} from "./lib/DkimPublicInputs.sol";
 import {KeyStore} from "./lib/KeyStore.sol";
@@ -12,9 +13,15 @@ import {KeyStore} from "./lib/KeyStore.sol";
 /// @notice Lets a DKIM-signed email from the owner's address enrol or replace an account's
 ///         post-quantum key, after a timelock that the current key can veto.
 /// @dev DKIM keys are RSA-2048, which a quantum adversary could forge. Email is therefore never
-///      sufficient on its own: every change waits `delay` seconds, during which the current key may
-///      call `veto`. An account with no key yet (enrolment) has no veto, so before enrolment it is
-///      only as strong as DKIM.
+///      sufficient on its own: a recovery waits the account's `delay`, during which the current key
+///      may call `veto`. An account with no key yet (enrolment) has no veto, so before enrolment it is
+///      only as strong as DKIM; its request waits the fixed `ENROL_DELAY` instead, which gives
+///      registry governance and observers a window to revoke a compromised DKIM key.
+///
+///      Liveness: a pending change that can no longer execute (its DKIM key was rotated away,
+///      unpinned or revoked, or its execution window passed) never blocks the account. `execute`
+///      drops it, and `request` replaces it. A pending change is also dropped when the account
+///      removes this module, so re-enabling the module never revives it.
 ///
 ///      Flow: the owner sends an email whose Subject is `DkimPublicInputs.command(...)`; anyone
 ///      submits the proof with `request`; after the delay anyone calls `execute`.
@@ -29,11 +36,19 @@ contract EmailRecoveryModule {
         uint64 nonce;
     }
 
+    /// @dev Three storage slots. `keyPointer` identifies the DKIM key: the registry stores each
+    ///      modulus once, so pointer and key hash determine each other.
     struct Pending {
         bytes32 newKey;
         bytes32 slotId;
-        bytes32 keyHash;
-        uint64 executeAfter;
+        address keyPointer;
+        uint40 executeAfter;
+        uint40 expiresAt;
+    }
+
+    enum DropReason {
+        DkimKeyChanged,
+        Expired
     }
 
     struct Request {
@@ -47,6 +62,10 @@ contract EmailRecoveryModule {
 
     uint64 public constant MIN_DELAY = 1 days;
     uint64 public constant MAX_DELAY = 90 days;
+    /// @notice Timelock of an enrolment (an account with no key, hence no veto).
+    uint64 public constant ENROL_DELAY = 1 days;
+    /// @notice How long after its timelock a pending change can still be executed.
+    uint40 public constant EXECUTION_WINDOW = 7 days;
 
     IDkimEmailVerifier public immutable verifier;
     DkimKeyRegistry public immutable registry;
@@ -66,6 +85,7 @@ contract EmailRecoveryModule {
     );
     event KeyChangeExecuted(address indexed account, bytes32 newKey);
     event KeyChangeVetoed(address indexed account, bytes32 newKey);
+    event KeyChangeDropped(address indexed account, bytes32 newKey, DropReason reason);
 
     error LayoutMismatch();
     error InvalidDelay();
@@ -78,7 +98,6 @@ contract EmailRecoveryModule {
     error Expired();
     error NullifierUsed();
     error ZeroKey();
-    error DkimKeyChanged();
 
     constructor(IDkimEmailVerifier verifier_, DkimKeyRegistry registry_) {
         if (verifier_.publicInputLayout() != DkimPublicInputs.LAYOUT_ID) revert LayoutMismatch();
@@ -110,15 +129,30 @@ contract EmailRecoveryModule {
         emit KeyChangeVetoed(msg.sender, p.newKey);
     }
 
+    /// @notice Called by an account that removes or replaces this module. Drops its pending change
+    ///         and advances its nonce, so neither the change nor emails already written survive a
+    ///         later re-enable.
+    function onModuleRemoved() external {
+        Pending memory p = _pending[msg.sender];
+        if (p.executeAfter != 0) {
+            delete _pending[msg.sender];
+            emit KeyChangeVetoed(msg.sender, p.newKey);
+        }
+        Config storage c = _configs[msg.sender];
+        if (c.emailCommitment != bytes32(0)) ++c.nonce;
+    }
+
     // ---------------------------------------------------------------- permissionless
 
     /// @notice Starts a key change from an email proof. Anyone may submit; the proof binds every field.
+    ///         Replaces a pending change only if that change can no longer execute.
     function request(Request calldata r, bytes calldata proof) external {
         Config storage c = _configs[r.account];
         bytes32 commitment = c.emailCommitment;
         if (commitment == bytes32(0)) revert NotConfigured();
         if (IRecoverableAccount(r.account).recoveryModule() != address(this)) revert ModuleNotEnabled();
-        if (_pending[r.account].executeAfter != 0) revert RequestPending();
+        Pending storage existing = _pending[r.account];
+        if (existing.executeAfter != 0 && _live(r.account, existing)) revert RequestPending();
         if (r.newKey == bytes32(0)) revert ZeroKey();
         if (block.timestamp > r.expiry) revert Expired();
         if (nullifierUsed[r.nullifier]) revert NullifierUsed();
@@ -127,35 +161,37 @@ contract EmailRecoveryModule {
         (bytes32 keyHash, address pointer) = registry.resolve(r.account, slotId);
 
         uint64 nonce = c.nonce;
-        verifier.verify(publicInputs(r, commitment, nonce, pointer), proof);
+        _verify(r, commitment, nonce, pointer, proof);
 
         nullifierUsed[r.nullifier] = true;
         c.nonce = nonce + 1;
+        bool enrol = IRecoverableAccount(r.account).signerKey() == bytes32(0);
         // forge-lint: disable-next-line(unsafe-typecast)
-        uint64 executeAfter = uint64(block.timestamp) + c.delay;
-        _pending[r.account] = Pending(r.newKey, slotId, keyHash, executeAfter);
+        uint40 executeAfter = uint40(block.timestamp + (enrol ? ENROL_DELAY : c.delay));
+        uint40 expiresAt = executeAfter + EXECUTION_WINDOW;
+        _pending[r.account] = Pending(r.newKey, slotId, pointer, executeAfter, expiresAt);
         // Every external call above is a STATICCALL (view functions), so nothing can re-enter.
         // forge-lint: disable-start(reentrancy-events)
-        emit KeyChangeRequested(
-            r.account,
-            r.newKey,
-            slotId,
-            keyHash,
-            executeAfter,
-            IRecoverableAccount(r.account).signerKey() == bytes32(0)
-        );
+        emit KeyChangeRequested(r.account, r.newKey, slotId, keyHash, executeAfter, enrol);
         // forge-lint: disable-end(reentrancy-events)
     }
 
-    /// @notice Applies a pending key change after its timelock. The DKIM key it was proved under must
-    ///         still be the one the account accepts (not rotated away, unpinned or revoked).
+    /// @notice Applies a pending key change after its timelock. If it can no longer apply (the DKIM key
+    ///         it was proved under is no longer the one the account accepts, or its execution window
+    ///         passed), drops it instead, so a new email can be used.
     function execute(address account) external {
         Pending memory p = _pending[account];
         if (p.executeAfter == 0) revert NoPendingRequest();
         if (block.timestamp < p.executeAfter) revert TimelockActive();
-        (bytes32 keyHash, address pointer) = registry.resolve(account, p.slotId);
-        if (keyHash != p.keyHash || pointer == address(0)) revert DkimKeyChanged();
         delete _pending[account];
+        if (block.timestamp > p.expiresAt) {
+            emit KeyChangeDropped(account, p.newKey, DropReason.Expired);
+            return;
+        }
+        if (!_keyAccepted(account, p.slotId, p.keyPointer)) {
+            emit KeyChangeDropped(account, p.newKey, DropReason.DkimKeyChanged);
+            return;
+        }
         emit KeyChangeExecuted(account, p.newKey);
         IRecoverableAccount(account).setSignerFromModule(p.newKey);
     }
@@ -168,19 +204,85 @@ contract EmailRecoveryModule {
         view
         returns (uint32[] memory)
     {
-        bytes32 cmd = DkimPublicInputs.commandHash(
-            r.newKey, r.account, block.chainid, nonce, r.expiry, address(this)
-        );
-        return DkimPublicInputs.encode(
-            DkimPublicInputs.Statement({
-                modulus: KeyStore.read(keyPointer),
-                domain: r.domain,
-                selector: r.selector,
-                commitment: commitment,
-                commandHash: cmd,
-                nullifier: r.nullifier
-            })
-        );
+        return DkimPublicInputs.encode(_statement(r, commitment, nonce, keyPointer));
+    }
+
+    // ---------------------------------------------------------------- internal
+
+    /// @dev Calls `verifier.verify(inputs, proof)` with the public inputs written straight into the
+    ///      ABI-encoded calldata, instead of into a separate array that the encoder would copy.
+    ///      Layout from `p`: selector in bytes [28, 32), then the head (0x40, offset of `proof`), the
+    ///      array length and its `COUNT` words, then `proof`'s length and zero-padded bytes: exactly
+    ///      `abi.encodeCall(IStarkVerifier.verify, (inputs, proof))`.
+    function _verify(
+        Request calldata r,
+        bytes32 commitment,
+        uint64 nonce,
+        address keyPointer,
+        bytes calldata proof
+    ) internal view {
+        uint256 count = DkimPublicInputs.COUNT;
+        bytes4 selector = IStarkVerifier.verify.selector;
+        uint32[] memory inputs;
+        uint256 p;
+        uint256 callLen;
+        assembly ("memory-safe") {
+            p := mload(0x40)
+            mstore(p, shr(224, selector))
+            mstore(add(p, 0x20), 0x40)
+            mstore(add(p, 0x40), add(0x60, shl(5, count)))
+            inputs := add(p, 0x60)
+            mstore(inputs, count)
+            let proofHead := add(add(inputs, 0x20), shl(5, count))
+            mstore(proofHead, proof.length)
+            // Zero the last word first, so the proof is zero padded as the ABI encoder would pad it.
+            let end := add(add(proofHead, 0x20), and(add(proof.length, 0x1f), not(0x1f)))
+            mstore(sub(end, 0x20), 0)
+            calldatacopy(add(proofHead, 0x20), proof.offset, proof.length)
+            callLen := sub(end, add(p, 0x1c))
+            mstore(0x40, end)
+        }
+        DkimPublicInputs.write(inputs, _statement(r, commitment, nonce, keyPointer));
+        address target = address(verifier);
+        assembly ("memory-safe") {
+            if iszero(staticcall(gas(), target, add(p, 0x1c), callLen, 0, 0)) {
+                let m := mload(0x40)
+                returndatacopy(m, 0, returndatasize())
+                revert(m, returndatasize())
+            }
+        }
+    }
+
+    function _statement(Request calldata r, bytes32 commitment, uint64 nonce, address keyPointer)
+        internal
+        view
+        returns (DkimPublicInputs.Statement memory)
+    {
+        return DkimPublicInputs.Statement({
+            modulus: KeyStore.read(keyPointer),
+            domain: r.domain,
+            selector: r.selector,
+            commitment: commitment,
+            commandHash: DkimPublicInputs.commandHash(
+                r.newKey, r.account, block.chainid, nonce, r.expiry, address(this)
+            ),
+            nullifier: r.nullifier
+        });
+    }
+
+    /// @dev Whether a pending change could still execute: inside its window and under the DKIM key the
+    ///      account accepts now. Before the timelock ends only the key matters.
+    function _live(address account, Pending storage p) internal view returns (bool) {
+        if (block.timestamp > p.expiresAt) return false;
+        return _keyAccepted(account, p.slotId, p.keyPointer);
+    }
+
+    function _keyAccepted(address account, bytes32 slotId, address keyPointer) internal view returns (bool) {
+        try registry.resolve(account, slotId) returns (bytes32, address pointer) {
+            return pointer == keyPointer;
+        } catch {
+            return false;
+        }
     }
 
     function configOf(address account) external view returns (Config memory) {

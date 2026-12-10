@@ -3,6 +3,7 @@ pragma solidity ^0.8.30;
 
 import {IAccount, IRecoverableAccount, PackedUserOperation} from "./interfaces/IAccount.sol";
 import {IHashSigVerifier} from "./interfaces/IHashSigVerifier.sol";
+import {IRecoveryModule} from "./interfaces/IRecoveryModule.sol";
 
 /// @title HashSigAccount
 /// @notice ERC-4337 account whose signer is a stateful hash-based (WOTS+C/XMSS) key.
@@ -104,10 +105,17 @@ contract HashSigAccount is IAccount, IRecoverableAccount {
     }
 
     /// @notice Changes the recovery module (zero disables email recovery). Only the current key.
+    ///         The module being removed is told, so a pending change it holds cannot revive if it is
+    ///         enabled again; a module that reverts on the hook cannot block its removal.
     function setRecoveryModule(address module, bytes calldata moduleInit) external {
         if (msg.sender != address(this)) revert NotSelf();
+        address old = recoveryModule;
         recoveryModule = module;
         emit RecoveryModuleChanged(module);
+        if (old != address(0) && old != module) {
+            (bool ok,) = old.call(abi.encodeCall(IRecoveryModule.onModuleRemoved, ()));
+            ok;
+        }
         if (module != address(0) && moduleInit.length != 0) _call(module, 0, moduleInit);
     }
 

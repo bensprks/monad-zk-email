@@ -18,6 +18,11 @@ fs_permissions = [{ access = "read", path = "./test/fixtures" }]
 [profile.default.fuzz]
 runs = 256
 
+[profile.default.invariant]
+runs = 64
+depth = 64
+fail_on_revert = false
+
 [fmt]
 line_length = 110
 tab_width = 4
