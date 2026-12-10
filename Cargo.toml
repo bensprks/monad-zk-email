@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mze-dkim", "crates/mze-sign"]
+members = ["crates/mze-air", "crates/mze-dkim", "crates/mze-sign"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,9 +9,14 @@ license = "MIT"
 repository = "https://github.com/bensprks/monad-zk-email"
 
 [workspace.dependencies]
-# For the proving crate. Pinned to the monad-pq-zk v0.2.0 integration branch until v0.2.0 is tagged.
+# For the proving crate (mze-air). Temporarily pinned to a tagged monad-pq-zk commit: integration/v0.2.0
+# 1ee9905 + #49 (core RSA-2048 chip) + #50 (streaming prover) + #51 (program-mode constraint evaluation).
+# Move back to an integration/v0.2.0 commit once those land there.
 # mze-dkim itself needs no field arithmetic since layout v2 (SHA-256 commitment and nullifier).
-monad-pq-prover = { git = "https://github.com/bensprks/monad-pq-zk", branch = "integration/v0.2.0" }
+monad-pq-prover = { git = "https://github.com/bensprks/monad-pq-zk", tag = "dkim-pin-7b1f260" }
+p3-air = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
+p3-field = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
+p3-matrix = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 # leanSPHINCS signer (a second implementation of ethereum/lean-sphincs; upstream ships only Python).
 # Its signatures are checked byte for byte against upstream's Python vectors in crates/mze-sign.
 leansphincs = { git = "https://github.com/symbolicsoft/leansphincs-rs", rev = "466894536bf9032231f72fb170184fa564bf1796" }
