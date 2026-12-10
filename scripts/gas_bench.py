@@ -4,10 +4,20 @@
 Monad bills a transaction's gas limit, not its gas used. Each transaction here is sent with
 `gas_limit = eth_estimateGas`, and the charged gas is read back from the sender's balance change.
 
-The account verifies real TargetSumXmss W16_V32_H14 signatures (monad-pq-zk's library, inlined),
-produced by a test-only signer contract deployed to the same disposable node and left out of the
-table. The DKIM email verifier is a mock (see contracts/test/mocks), so the `request` figures exclude
-the STARK verifier; its cost is a projection, printed separately and labelled as such.
+A transaction carrying a leanSPHINCS signature (~5.7 KB of calldata) is charged the EIP-7623
+calldata floor (21,000 + 10 per calldata token), which is more than its execution plus standard
+calldata cost; the charged column then hides execution. For those rows the "execution gas" column
+is read from an opcode trace (`debug_traceTransaction`, anvil `--steps-tracing`): the top-level
+frame's gas, without intrinsic or calldata cost, and the cost of the `STATICCALL` to the verifier
+as seen by the caller (including any cold account access).
+
+leanSPHINCS: the account's signature check (`HashSigAccountHarness.validateSignature`, the exact code
+`validateUserOp` runs) is measured on real signatures from ethereum/lean-sphincs's Python reference
+signer (contracts/test/fixtures/lean-sphincs-vectors.json), with the verifier inherited by the account
+and with a separately deployed `LeanSphincs`. The `handleOp` rows use an account whose verifier is the
+test-only mock (the reference vectors do not sign user-operation hashes); their signatures carry a real
+signature's bytes so calldata costs match. The DKIM email verifier is a mock too, so the `request`
+figures exclude the STARK verifier. Projections are printed separately and labelled as such.
 
 Usage (from the repository root, Foundry 1.9+ on PATH):
   python3 scripts/gas_bench.py            # prints a Markdown table
@@ -53,7 +63,7 @@ def free_port() -> int:
 def anvil():
     port = free_port()
     proc = subprocess.Popen(
-        ["anvil", "--silent", "--port", str(port), "--network", "monad", "--enable-tx-gas-limit"],
+        ["anvil", "--silent", "--port", str(port), "--network", "monad", "--enable-tx-gas-limit", "--steps-tracing"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
@@ -99,7 +109,25 @@ class Chain:
         self.rows.append(row)
         return row
 
-    def send(self, label: str | None, to: str, sig: str, *args: str, value: int = 0) -> dict:
+    def trace(self, row: dict, tx_hash: str) -> dict:
+        """Adds execution gas and the most expensive STATICCALL's cost (the verifier) to `row`."""
+        logs = json.loads(run(["cast", "rpc", "debug_traceTransaction", tx_hash,
+                               '{"disableStack":true,"disableStorage":true}', "--rpc-url", self.url]))["structLogs"]
+        last = logs[-1]
+        row["execution_gas"] = logs[0]["gas"] - last["gas"] + last["gasCost"]
+        best = 0
+        for i, step in enumerate(logs):
+            if step["op"] != "STATICCALL":
+                continue
+            j = i + 1
+            while j < len(logs) and logs[j]["depth"] > step["depth"]:
+                j += 1
+            best = max(best, step["gas"] - logs[j]["gas"])
+        if best:
+            row["verifier_call_gas"] = best
+        return row
+
+    def send(self, label: str | None, to: str, sig: str, *args: str, value: int = 0, trace: bool = False) -> dict:
         common = ["--rpc-url", self.url, "--from", DEV_ADDR]
         data = run(["cast", "calldata", sig, *args])
         est = int(run(["cast", "estimate", to, sig, *args, "--value", str(value), *common]))
@@ -112,7 +140,10 @@ class Chain:
         if receipt["status"] != "0x1":
             raise RuntimeError(f"{label or sig} reverted")
         if label:
-            return self._charge(label, before, receipt, value, (len(data) - 2) // 2)
+            row = self._charge(label, before, receipt, value, (len(data) - 2) // 2)
+            row["floor_gas"] = calldata_floor(data)
+            row["standard_calldata_gas"] = standard_calldata_bytes(data)
+            return self.trace(row, receipt["transactionHash"]) if trace else row
         return receipt
 
     def deploy(self, label: str | None, contract: str, *ctor: str) -> str:
@@ -134,6 +165,23 @@ class Chain:
         return int(run(["cast", "block", "latest", "--field", "timestamp", "--rpc-url", self.url]))
 
 
+def calldata_floor(data: str) -> int:
+    """EIP-7623: 21,000 + 10 per token, a zero byte one token and any other byte four."""
+    b = bytes.fromhex(data[2:])
+    zeros = b.count(0)
+    return 21000 + 10 * (zeros + 4 * (len(b) - zeros))
+
+
+def standard_calldata_bytes(data: str) -> int:
+    b = bytes.fromhex(data[2:])
+    zeros = b.count(0)
+    return 4 * zeros + 16 * (len(b) - zeros)
+
+
+def standard_calldata(row: dict) -> int:
+    return row["standard_calldata_gas"]
+
+
 def fake_modulus(rng: random.Random) -> str:
     n = rng.getrandbits(2048) | (1 << 2047) | 1
     return "0x" + n.to_bytes(256, "big").hex()
@@ -146,20 +194,39 @@ def rand32(rng: random.Random) -> str:
 USEROP = "(address,uint256,bytes,bytes,bytes32,uint256,bytes32,bytes,bytes)"
 REQUEST = "(address,bytes,bytes,bytes32,uint64,bytes32)"
 ZERO32 = "0x" + "00" * 32
+ZERO_ADDR = "0x" + "00" * 20
 
 
 def bench() -> list[dict]:
     run(["forge", "build"])
     rng = random.Random(2026)
+    vectors = json.loads((CONTRACTS / "test/fixtures/lean-sphincs-vectors.json").read_text())["vectors"]
     with anvil() as url:
         c = Chain(url)
         registry = c.deploy("deploy DkimKeyRegistry", "src/DkimKeyRegistry.sol:DkimKeyRegistry", DEV_ADDR, str(GOV_DELAY))
         dkim = c.deploy("deploy MockDkimVerifier (test only)", "test/mocks/MockDkimVerifier.sol:MockDkimVerifier")
-        signer = c.deploy(None, "test/lib/TestXmssSigner.sol:TestXmssSigner")
         ep = c.deploy("deploy MockEntryPoint (test only)", "test/mocks/MockEntryPoint.sol:MockEntryPoint")
         module = c.deploy("deploy EmailRecoveryModule", "src/EmailRecoveryModule.sol:EmailRecoveryModule", dkim, registry)
-        impl = c.deploy("deploy HashSigAccount implementation", "src/HashSigAccount.sol:HashSigAccount", ep)
+        standalone = c.deploy("deploy LeanSphincs (standalone verifier)", "lib/lean-sphincs/evm/src/LeanSphincs.sol:LeanSphincs")
+        c.deploy("deploy HashSigAccount implementation (verifier inherited)", "src/HashSigAccount.sol:HashSigAccount", ep, ZERO_ADDR)
+        mock_sig = c.deploy(None, "test/mocks/MockLeanSphincsVerifier.sol:MockLeanSphincsVerifier")
+        impl = c.deploy(None, "src/HashSigAccount.sol:HashSigAccount", ep, mock_sig)
         factory = c.deploy("deploy HashSigAccountFactory", "src/HashSigAccountFactory.sol:HashSigAccountFactory", impl)
+
+        # The account's leanSPHINCS check on real signatures, verifier inherited (warm self-call) and
+        # standalone (cold call to another contract). One fresh harness per signature: the first call to
+        # each is the account's first use, as in a user operation.
+        harness = "test/lib/HashSigAccountHarness.sol:HashSigAccountHarness"
+        for mode, verifier in (("inherited", ZERO_ADDR), ("standalone", standalone)):
+            for v in vectors[:2]:
+                key = run(["cast", "keccak", "0x" + v["P"][2:38] + v["root"][2:38]])
+                h = c.deploy(None, harness, ep, verifier, key)
+                sig = "0x" + v["P"][2:38] + v["root"][2:38] + v["sig"][2:]
+                c.send(f"account: leanSPHINCS check, real signature ({mode} verifier, {v['name']})",
+                       h, "validateSignature(bytes32,bytes32,bytes)", v["m0"], v["m1"], sig, trace=True)
+        c.send("LeanSphincs.verify alone (standalone, reference)", standalone,
+               "verify(bytes32,bytes32,bytes32,bytes32,bytes)", vectors[0]["P"], vectors[0]["root"],
+               vectors[0]["m0"], vectors[0]["m1"], vectors[0]["sig"], trace=True)
 
         # Registry.
         m1, m2 = fake_modulus(rng), fake_modulus(rng)
@@ -189,33 +256,41 @@ def bench() -> list[dict]:
             proof = c.call(dkim, "proofFor(uint32[])(bytes)", "[" + ",".join(map(str, inputs)) + "]")
             c.send(label, module, f"request({REQUEST},bytes)", req, proof)
 
-        c.send(None, signer, "generate(string,uint256)", "bench-key-1", "16")
-        key1 = c.call(signer, "generate(string,uint256)(bytes32)", "bench-key-1", "16")
+        # The mock key: P and root of the first reference vector, so signatures carry real bytes.
+        P, root, filler = vectors[0]["P"], vectors[0]["root"], vectors[0]["sig"][2 + 64:]
+        key1 = run(["cast", "keccak", "0x" + P[2:38] + root[2:38]])
         request("module: request (enrol; mock DKIM verifier)", key1)
         c.warp(RECOVERY_DELAY)
         c.send("module: execute (after timelock)", module, "execute(address)", account)
 
-        # Per-transaction auth: an ETH transfer through the EntryPoint stub, signed on a fresh leaf.
         run(["cast", "send", account, "--value", "1ether", "--private-key", DEV_KEY, "--rpc-url", url])
-
-        leaf = [0]
 
         def handle(label: str, call_data: str):
             op = f"({account},0,0x,{call_data},{ZERO32},0,{ZERO32},0x,0x)"
             h = c.call(ep, f"getUserOpHash({USEROP})(bytes32)", op)
-            sig = c.call(signer, "sign(bytes32,uint256,bytes32)(bytes)", key1, str(leaf[0]), h)
-            leaf[0] += 1
+            tag = c.call(mock_sig, "tag(bytes32,bytes32,bytes32,bytes32)(bytes32)", P, root, h, ZERO32)
+            sig = "0x" + P[2:38] + root[2:38] + tag[2:] + filler
             op = f"({account},0,0x,{call_data},{ZERO32},0,{ZERO32},0x,{sig})"
-            c.send(label, ep, f"handleOp({USEROP})", op)
+            return c.send(label, ep, f"handleOp({USEROP})", op, trace=True)
 
         transfer = run(["cast", "calldata", "execute(address,uint256,bytes)", DEV_ADDR, "1", "0x"])
-        handle("account: handleOp 1-wei transfer, first leaf of a bitmap word", transfer)
-        handle("account: handleOp 1-wei transfer, next leaf in the same word", transfer)
+        first = handle("account: handleOp 1-wei transfer (mock leanSPHINCS verifier)", transfer)
+        handle("account: handleOp 1-wei transfer again (mock leanSPHINCS verifier)", transfer)
+        inherited = next(r for r in c.rows if r["op"].startswith("account: leanSPHINCS check, real signature (inherited"))
+        # Projection: the same user operation with the real check in place of the mock's.
+        execution = first["execution_gas"] - first["verifier_call_gas"] + inherited["verifier_call_gas"]
+        standard = 21000 + standard_calldata(first) + execution
+        PROJECTED["handleOp_real_signature"] = (
+            f"~{max(first['floor_gas'], standard):,} charged gas: the measured mock-verifier handleOp with the "
+            f"measured inherited-verifier call ({inherited['verifier_call_gas']:,}) in place of the mock's "
+            f"({first['verifier_call_gas']:,}); execution ~{execution:,}, standard cost ~{standard:,}, "
+            f"calldata floor {first['floor_gas']:,}"
+        )
 
         # Recovery started and vetoed by the current key.
         request("module: request (recover; mock DKIM verifier)", "0x" + "22" * 32)
         veto = run(["cast", "calldata", "execute(address,uint256,bytes)", module, "0", run(["cast", "calldata", "veto()"])])
-        handle("account: veto via handleOp", veto)
+        handle("account: veto via handleOp (mock leanSPHINCS verifier)", veto)
 
         c.send("registry: revokeKey", registry, "revokeKey(bytes32)", k1)
         return c.rows
@@ -230,11 +305,12 @@ def main():
         print(json.dumps({"measured": rows, "projected": PROJECTED}, indent=2))
         return
     print("Measured on `anvil --network monad` (Foundry %s), gas limit = estimate:\n" % run(["forge", "--version"]).splitlines()[0].split()[2])
-    print("| operation | calldata bytes | gas used | charged gas |")
-    print("|---|---:|---:|---:|")
+    print("| operation | calldata bytes | charged gas | calldata floor | execution gas | verifier call |")
+    print("|---|---:|---:|---:|---:|---:|")
+    fmt = lambda r, k: f"{r[k]:,}" if k in r else ""
     for r in rows:
-        cd = f"{r['calldata_bytes']:,}" if "calldata_bytes" in r else ""
-        print(f"| {r['op']} | {cd} | {r['gas_used']:,} | {r['charged_gas']:,} |")
+        print(f"| {r['op']} | {fmt(r, 'calldata_bytes')} | {r['charged_gas']:,} | {fmt(r, 'floor_gas')} "
+              f"| {fmt(r, 'execution_gas')} | {fmt(r, 'verifier_call_gas')} |")
     print("\nProjected (not measured):")
     for k, v in PROJECTED.items():
         print(f"- {k}: {v}")

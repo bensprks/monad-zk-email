@@ -2,8 +2,8 @@
 
 ## Goal
 
-A Monad smart account whose day-to-day key is post-quantum (WOTS+C one-time
-signatures under an XMSS tree, Keccak-256), where an email from the owner's
+A Monad smart account whose day-to-day key is post-quantum (leanSPHINCS, a
+stateless hash-based signature over Keccak-256), where an email from the owner's
 address can **enrol** the first key or **recover** a lost one. Email is a
 timelocked authority the current key can veto, never the sole authority
 ([threat model](threat-model.md)).
@@ -12,7 +12,7 @@ timelocked authority the current key can veto, never the sole authority
 
 | component | role |
 |---|---|
-| [`HashSigAccount`](../contracts/src/HashSigAccount.sol) | ERC-4337 account (EntryPoint v0.7/v0.8 `PackedUserOperation`). Verifies the user operation hash with `monad-pq-zk`'s `TargetSumXmss` (`W16_V32_H14`, library inlined), refuses a one-time leaf it has accepted before, and takes key changes from its recovery module. |
+| [`HashSigAccount`](../contracts/src/HashSigAccount.sol) | ERC-4337 account (EntryPoint v0.7/v0.8 `PackedUserOperation`). Verifies a leanSPHINCS signature of the user operation hash with `ethereum/lean-sphincs`'s `LeanSphincs` verifier (inherited by the implementation), keeps no signature state, and takes key changes from its recovery module. |
 | [`HashSigAccountFactory`](../contracts/src/HashSigAccountFactory.sol) | ERC-1167 clones at CREATE2 addresses that commit to the initial key and recovery setup. |
 | [`EmailRecoveryModule`](../contracts/src/EmailRecoveryModule.sol) | Per account: email commitment, delay, nonce and at most one pending key change. Builds the DKIM statement's public inputs and calls the verifier. |
 | [`DkimKeyRegistry`](../contracts/src/DkimKeyRegistry.sol) | (domain, selector) → RSA-2048 modulus, with timelocked governance, immediate revocation, and per-account pin or override. |
@@ -22,15 +22,45 @@ timelocked authority the current key can veto, never the sole authority
 
 ### Signature verifier
 
-The account inlines `TargetSumXmss.verifyEncoded` with the constant parameter
-set `W16_V32_H14` rather than calling a shared `TargetSumXmssVerifier`
-(`monad-pq-zk`'s `IHashSigVerifier`). `monad-pq-zk` measured the inlined
-library at about 11k gas less per operation on Monad than a `STATICCALL` to
-the deployed verifier, most of which it attributes to the cold account
-access. The public key is `keccak256(publicSeed || root)`; the signature
-carries the seed, root, leaf index, randomness, 32 chain values and 14
-authentication-path nodes (1,600 bytes). The library binds the leaf index and
-never reverts; the account refuses a leaf it has accepted before.
+The signer is leanSPHINCS from
+[`ethereum/lean-sphincs`](https://github.com/ethereum/lean-sphincs), pinned
+at commit `28e21de4740a7028094fc8ceb29faa6fbd8fcdd3` (`contracts/lib/lean-sphincs`,
+MIT OR Apache-2.0). It has one parameter set: FORS k = 16, a = 10; a hypertree
+of layers 18 + 5 + 5; WOTS+C with 36 chains, w = 16 and target sum 340.
+Chain, tree and FORS hashes are Keccak-256 truncated to 18 bytes (N = 18);
+the message hash and the WOTS+C digits use full Keccak-256 outputs. The
+verifier uses only Keccak-256; SHAKE256 appears only in the signer, to derive
+its secrets from the seed. Upstream states 143-bit SUF-CMA security in the
+random permutation model (a Lean proof) and publishes no quantum figure.
+Upstream says the scheme is under audit and may change, so the pin must move
+to the audited version when it is published.
+
+| | bytes |
+|---|---:|
+| public key `P ‖ root` | 36 |
+| leanSPHINCS signature | 5,646 |
+| `userOp.signature` = `P ‖ root ‖ sig` | 5,682 |
+
+- **Key.** The account stores `signerKey = keccak256(P ‖ root)`, one slot,
+  and the user operation carries the 36-byte key. Storing the key itself
+  would take two slots and lengthen the Subject command, which carries the
+  new key and shares the circuit's SHA-256 budget with the signed headers.
+- **Message.** leanSPHINCS signs 36 bytes; the account signs
+  `userOpHash ‖ 00000000`. The binding to the user operation is therefore as
+  strong as the 32-byte `userOpHash` (128-bit collision resistance).
+- **Verifier placement.** The account calls `ILeanSphincsVerifier.verify`
+  (defined in this repository, matching `LeanSphincs.verify`) with
+  `STATICCALL`; upstream's verifier uses memory from offset 0 and always ends
+  in `return`, so it cannot be inlined as a library. By default
+  `sigVerifier` is the implementation itself, which inherits `LeanSphincs`
+  unchanged: a user operation has already loaded the implementation (the
+  proxy delegates to it), so the call pays no cold account access. A
+  separately deployed `LeanSphincs` is supported (constructor argument) and
+  measured in [gas](gas.md).
+- **Stateless.** Validation reads `signerKey` and writes nothing. A key may
+  sign on any number of devices from the same seed. The scheme's lifetime
+  limit is 340,000 signatures per key in its standard profile (32,610,000 in
+  its automated profile); the account does not count them.
 
 Changing parameter sets means deploying a new account implementation.
 
@@ -41,13 +71,16 @@ Changing parameter sets means deploying a new account implementation.
   example; the layout is in [public inputs](public-inputs.md).
 
 Tests use a mock DKIM verifier (`contracts/test/mocks`); it is not a proof
-system. They sign user operations with real `W16_V32_H14` signatures from a
-test signer (`contracts/test/lib/TestXmss.sol`) whose keys have real one-time
-leaves only at the first few indices, with fixed filler values for the rest
-of the tree, so that keys generate quickly. Signatures from `monad-pq-zk`'s
-Rust signer (`monad-pq-sig`, full height-14 tree) are checked against the
-account in `contracts/test/EndToEnd.t.sol`, from
-`contracts/test/fixtures/xmss-w16-v32-h14.json`.
+system. Flow tests sign user operations with a mock leanSPHINCS verifier
+(`MockLeanSphincsVerifier`, same calldata and framing, a keyed hash in place
+of the signature). Real signatures from upstream's Python reference signer
+(`contracts/test/fixtures/lean-sphincs-vectors.json`, copied from the pinned
+tests by `scripts/lean_sphincs_vectors.py`, which CI checks) run through the
+account's own packing and verifier in `contracts/test/HashSigAccount.t.sol`,
+including a structured mutation test that flips a bit in every byte of every
+signature section. Those vectors sign arbitrary 36-byte messages, not user
+operation hashes, so they go through a harness that exposes the account's
+check with the last four message bytes as a parameter.
 
 ## Flows
 
@@ -71,8 +104,7 @@ hash is ever on chain. The SDK computes it (`randomSalt`, `emailCommitment`).
 4. After the timelock, and within `EXECUTION_WINDOW`, anyone calls
    `module.execute(account)`. It re-resolves the DKIM key; if the key changed
    or was revoked, or the window passed, it drops the request. Otherwise it
-   sets the new key, and the account starts a new key epoch and a fresh leaf
-   bitmap.
+   sets the new key.
 
 **Liveness.** A request that can no longer execute never blocks the account:
 `execute` drops it, and `request` replaces it. Removing the module drops the
@@ -104,9 +136,13 @@ involved.
   charged gas (both measured in `monad-pq-zk`). The price is a smaller
   header budget: the Subject and signed headers share 40 SHA-256 blocks, which
   leaves 2295 bytes of signed headers next to the standard command.
-- **Hashes.** Long-lived state uses Keccak-256, SHA-256, or `monad-pq-zk`'s
-  Rescue-24; never Poseidon2, elliptic curves or pairings. Proof commitments
-  and transcripts are Keccak-256.
+- **Hashes.** Long-lived state uses full 32-byte Keccak-256, SHA-256, or
+  `monad-pq-zk`'s Rescue-24; never Poseidon2, elliptic curves or pairings.
+  Proof commitments and transcripts are Keccak-256. leanSPHINCS's 18-byte
+  truncated Keccak-256 is accepted for the signature scheme only, whose
+  security argument relies on second-preimage-style properties of its
+  hashes. Nothing else may truncate: commitments, nullifiers, keys stored
+  on chain and proof hashes stay full width.
 - **Modulus as public input.** The verifier needs N in the clear to evaluate
   N(γ). The registry stores each modulus once as the code of a data contract
   (one cold account access plus `EXTCODECOPY` to read, instead of eight cold

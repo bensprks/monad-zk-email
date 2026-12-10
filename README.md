@@ -3,21 +3,25 @@
 Email enrolment and recovery for post-quantum smart accounts on
 [Monad](https://monad.xyz).
 
-The account's everyday key is a hash-based signature key (WOTS+C one-time
-signatures under an XMSS tree, Keccak-256). A DKIM-signed email from the
+The account's everyday key is a leanSPHINCS key: stateless hash-based
+signatures over Keccak-256. A DKIM-signed email from the
 owner's address can enrol the first key or replace a lost one. The email is
 proved in zero knowledge, so the chain sees only a salted commitment to the
 address, and every change waits out a timelock that the current key can veto.
 DKIM keys are RSA-2048, which is not post-quantum, so email is never the sole
 authority.
 
-Verifiers come from [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk)
+The signature verifier is [`ethereum/lean-sphincs`](https://github.com/ethereum/lean-sphincs)'s
+`LeanSphincs`, pinned at commit `28e21de4740a7028094fc8ceb29faa6fbd8fcdd3`
+(`contracts/lib/lean-sphincs`, MIT OR Apache-2.0). The DKIM proof verifier
+interface comes from [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk)
 (pinned to the `integration/v0.2.0` branch until v0.2.0 is tagged).
 
-> **Status: early scaffold.** The account verifies real hash-based signatures
-> with `monad-pq-zk`'s `TargetSumXmss`; the DKIM email verifier is an interface
-> with a test mock until `monad-pq-zk` v0.2.0 ships it. Not audited. Do not use
-> with real funds.
+> **Status: early scaffold.** The account verifies real leanSPHINCS
+> signatures with upstream's verifier, which its authors describe as under
+> audit and subject to change; the DKIM email verifier is an interface with a
+> test mock until `monad-pq-zk` v0.2.0 ships it. Not audited. Do not use with
+> real funds.
 
 ## What is in the repository
 
@@ -44,19 +48,27 @@ Verifiers come from [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk)
 
 ## Security level
 
-- **Account key:** `TargetSumXmss` with parameter set `W16_V32` (Winternitz
-  w = 16, 32 chains, Keccak-256) from `monad-pq-zk`: about 124.7 bits of
-  proven classical security and 59.2 bits of proven quantum security, as
-  computed in `monad-pq-zk`. The tree height is 14 by default, so one key signs
-  up to 16,384 user operations before it must be rotated. The account inlines
-  the verifier library with these parameters fixed; a signature is 1,600
-  bytes.
+- **Account key:** leanSPHINCS, upstream's single parameter set (FORS
+  k = 16, a = 10; hypertree 18 + 5 + 5; WOTS+C 36 chains, w = 16). Internal
+  hashes are Keccak-256 truncated to 18 bytes (N = 18), so the public key is
+  36 bytes; SHAKE256 is used only by the signer, to derive its secrets.
+  Upstream states 143-bit SUF-CMA security in the random permutation model
+  and publishes no quantum security figure. Signature limits per key:
+  340,000 for standard users, 32,610,000 for automated users. It is
+  stateless, so one seed is safe on every device; the account does not count
+  signatures. Upstream says the scheme is under audit and may change: the
+  pin must move to the audited version when it is published. A user operation carries the 36-byte public key
+  and the 5,646-byte signature of `userOpHash ‖ 00000000`, so its binding to
+  the operation is bounded by the 32-byte hash (128-bit collision
+  resistance).
 - **Email:** DKIM is RSA-2048 and not post-quantum, which is why email can only
   start a timelocked change that the account key can veto (see the
   [threat model](docs/threat-model.md)).
 
-Hashes: Keccak-256, SHA-256, or `monad-pq-zk`'s Rescue-24 for long-lived
-state; proof commitments and transcripts are Keccak-256. The commitment and
+Hashes: full 32-byte Keccak-256, SHA-256, or `monad-pq-zk`'s Rescue-24 for
+long-lived state; proof commitments and transcripts are Keccak-256. The
+18-byte truncated Keccak-256 inside leanSPHINCS is accepted for the
+signature scheme only. The commitment and
 nullifier are SHA-256, which the DKIM circuit already computes.
 
 Details: [design](docs/design.md) · [threat model](docs/threat-model.md) ·
@@ -68,14 +80,17 @@ Details: [design](docs/design.md) · [threat model](docs/threat-model.md) ·
 Measured on `anvil --network monad`. In this repository the DKIM proof
 verifier is a mock; `monad-pq-zk` measured the real one at 9.5M charged gas
 (100-bit, 114 KB proof), and the `request` total adds the two, a projection.
-Full table in [docs/gas.md](docs/gas.md).
+A leanSPHINCS-signed transaction is charged its EIP-7623 calldata floor on
+this node, which exceeds its execution plus standard calldata cost. Full
+table in [docs/gas.md](docs/gas.md).
 
-| operation | measured | projected with the real DKIM verifier |
+| operation | measured | projected |
 |---|---:|---:|
-| email `request` (enrol or recover), mock DKIM verifier | 322k | ≈ 9.8M |
-| `execute` after the timelock | 123k | no verifier involved |
-| per-transaction auth, 1-wei transfer, real signature | 139k–156k | no DKIM verifier involved |
-| registry `proposeKey` (new modulus) | 201k | no verifier involved |
+| email `request` (enrol or recover), mock DKIM verifier | 322k | ≈ 9.8M with the real DKIM verifier |
+| `execute` after the timelock | 122k | |
+| account signature check, real leanSPHINCS signature: execution / charged | 95.6k / 250k | |
+| user operation, 1-wei transfer, 5,682-byte signature (mock verifier: real calldata) | 255k | ≈ 255k with a real signature (execution ≈ 130k) |
+| registry `proposeKey` (new modulus) | 201k | |
 
 ## Requirements
 

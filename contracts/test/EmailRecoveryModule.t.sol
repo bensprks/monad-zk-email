@@ -18,9 +18,9 @@ contract EmailRecoveryModuleTest is Base {
 
     function setUp() public override {
         super.setUp();
-        key0 = xmssKey("pq-key-0");
-        key1 = xmssKey("pq-key-1");
-        key2 = xmssKey("pq-key-2");
+        key0 = pqKey("pq-key-0");
+        key1 = pqKey("pq-key-1");
+        key2 = pqKey("pq-key-2");
     }
 
     // ---------------------------------------------------------------- happy paths
@@ -39,7 +39,6 @@ contract EmailRecoveryModuleTest is Base {
         vm.warp(vm.getBlockTimestamp() + module.ENROL_DELAY());
         module.execute(address(account));
         assertEq(account.signerKey(), key1);
-        assertEq(account.keyEpoch(), 1);
     }
 
     function test_RecoverAfterTimelock() public {
@@ -48,7 +47,6 @@ contract EmailRecoveryModuleTest is Base {
         vm.warp(vm.getBlockTimestamp() + RECOVERY_DELAY);
         module.execute(address(account));
         assertEq(account.signerKey(), key1);
-        assertEq(account.keyEpoch(), 2);
         // The new key works; the old one does not.
         userOp(account, key1, abi.encodeCall(HashSigAccount.execute, (address(0xbeef), 0, "")));
         vm.expectRevert(abi.encodeWithSelector(MockEntryPoint.ValidationFailed.selector, 1));

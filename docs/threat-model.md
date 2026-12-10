@@ -2,8 +2,8 @@
 
 ## What is protected
 
-An account's authority is its post-quantum key: a WOTS+C one-time-signature
-key under an XMSS tree, all Keccak-256. Email is a second, weaker authority
+An account's authority is its post-quantum key: a leanSPHINCS key
+(stateless hash-based signatures, Keccak-256). Email is a second, weaker authority
 that can only **replace** that key, only after a **timelock**, and the current
 key can **veto** it during that time.
 
@@ -127,14 +127,22 @@ in DNS for a while, sometimes for years. Governance must:
   hiding FRI PCS; its zero-knowledge argument has not had external review, so
   do not rely on this for production privacy.
 
-## One-time signatures
+## Signature scheme
 
-A WOTS leaf that signs two different messages leaks enough to forge. The
-account refuses a leaf it has accepted before, but that is not enough: a
-signature broadcast and never included still exposes the leaf. Wallets must
-persist the next-leaf counter before signing and give each device its own
-range of leaves. `HashSigAccount` does not implement ERC-1271, because a view
-call cannot mark a leaf used.
+leanSPHINCS is stateless: there is no one-time state to persist, race or
+exhaust, and the same seed is safe on every device. Its stated limit is
+340,000 signatures per key in the standard profile; the account does not
+count signatures, so wallets that could approach it should rotate.
+Upstream's stated security is 143-bit SUF-CMA in the random permutation
+model; it publishes no quantum security figure. Its internal hashes are
+Keccak-256 truncated to 18 bytes. The limit for automated users (keeping the whole top tree) is
+32,610,000 signatures. Upstream's README says the scheme is under audit and
+may change; this repository pins one commit, has not reviewed the scheme
+itself, and must move the pin to the audited version. The
+signed message is `userOpHash ‖ 00000000`, so a second user operation with
+the same hash would carry the same signature: the bound is 128-bit
+collision resistance of the 32-byte hash. `HashSigAccount` does not
+implement ERC-1271.
 
 ## Relayers
 

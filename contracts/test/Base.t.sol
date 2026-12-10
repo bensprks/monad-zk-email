@@ -13,7 +13,8 @@ import {DkimPublicInputs} from "../src/lib/DkimPublicInputs.sol";
 import {MockDkimVerifier} from "./mocks/MockDkimVerifier.sol";
 import {MockEntryPoint} from "./mocks/MockEntryPoint.sol";
 
-import {TestXmss} from "./lib/TestXmss.sol";
+import {MockLeanSphincsVerifier} from "./mocks/MockLeanSphincsVerifier.sol";
+import {MockSig} from "./lib/MockSig.sol";
 
 abstract contract Base is Test {
     uint64 internal constant GOV_DELAY = 2 days;
@@ -32,10 +33,7 @@ abstract contract Base is Test {
     bytes32 internal slotId;
     bytes32 internal commitment;
 
-    mapping(address => uint256) internal nextLeaf;
-    mapping(bytes32 label => TestXmss.Key) internal _xmssKeys;
-    mapping(bytes32 label => bytes32 publicKey) internal _xmssPublicKeys;
-    mapping(bytes32 publicKey => bytes32 label) internal _xmssLabels;
+    mapping(bytes32 commitment => string label) internal _keyLabels;
 
     function setUp() public virtual {
         vm.chainId(143);
@@ -44,7 +42,8 @@ abstract contract Base is Test {
         dkimVerifier = new MockDkimVerifier();
         entryPoint = new MockEntryPoint();
         module = new EmailRecoveryModule(dkimVerifier, registry);
-        factory = new HashSigAccountFactory(new HashSigAccount(address(entryPoint)));
+        factory =
+            new HashSigAccountFactory(new HashSigAccount(address(entryPoint), new MockLeanSphincsVerifier()));
 
         modulus1 = fakeModulus("key-1");
         modulus2 = fakeModulus("key-2");
@@ -67,22 +66,18 @@ abstract contract Base is Test {
         m[255] = m[255] | 0x01;
     }
 
-    /// @notice The public key of the test signing key for `label`, generated on first use with 16
-    ///         usable one-time leaves.
-    function xmssKey(string memory label) internal returns (bytes32 publicKey) {
-        bytes32 id = keccak256(bytes(label));
-        publicKey = _xmssPublicKeys[id];
-        if (publicKey != bytes32(0)) return publicKey;
-        publicKey = TestXmss.generate(_xmssKeys[id], label, 16);
-        _xmssPublicKeys[id] = publicKey;
-        _xmssLabels[publicKey] = id;
+    /// @notice The key commitment (`signerKey`) of the mock test key for `label`.
+    function pqKey(string memory label) internal returns (bytes32 key) {
+        (bytes32 P, bytes32 root) = MockSig.publicKey(label);
+        key = MockSig.commitment(P, root);
+        _keyLabels[key] = label;
     }
 
-    /// @notice Signs `message` with leaf `leaf` of the test key whose public key is `publicKey`.
-    function sign(bytes32 publicKey, bytes32 message, uint256 leaf) internal view returns (bytes memory) {
-        bytes32 id = _xmssLabels[publicKey];
-        require(id != bytes32(0), "unknown test key");
-        return TestXmss.sign(_xmssKeys[id], leaf, message);
+    /// @notice The account signature of `message` under the mock test key with commitment `key`.
+    function sign(bytes32 key, bytes32 message) internal view returns (bytes memory) {
+        require(bytes(_keyLabels[key]).length != 0, "unknown test key");
+        (bytes32 P, bytes32 root) = MockSig.publicKey(_keyLabels[key]);
+        return MockSig.sign(P, root, message);
     }
 
     function newAccount(bytes32 key, bytes32 salt) internal returns (HashSigAccount) {
@@ -94,19 +89,19 @@ abstract contract Base is Test {
         );
     }
 
-    /// @notice Runs `callData` on `account` through the EntryPoint, signed by `key` on a fresh leaf.
+    /// @notice Runs `callData` on `account` through the EntryPoint, signed by `key`.
     function userOp(HashSigAccount account, bytes32 key, bytes memory callData) internal {
-        entryPoint.handleOp(signedOp(account, key, callData, nextLeaf[address(account)]++));
+        entryPoint.handleOp(signedOp(account, key, callData));
     }
 
     /// @notice Built without external calls, so `vm.expectRevert` applies to `handleOp`.
-    function signedOp(HashSigAccount account, bytes32 key, bytes memory callData, uint256 leaf)
+    function signedOp(HashSigAccount account, bytes32 key, bytes memory callData)
         internal
         view
         returns (PackedUserOperation memory op)
     {
         op = buildOp(account, callData);
-        op.signature = sign(key, opHash(op), leaf);
+        op.signature = sign(key, opHash(op));
     }
 
     function opHash(PackedUserOperation memory op) internal view returns (bytes32) {

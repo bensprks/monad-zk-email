@@ -1,0 +1,14 @@
+{
+  "lib/forge-std": {
+    "rev": "f3dae6e6ee381f25eb6a246f7da9b85c91a68219"
+  },
+  "lib/lean-sphincs": {
+    "rev": "28e21de4740a7028094fc8ceb29faa6fbd8fcdd3"
+  },
+  "lib/monad-pq-zk": {
+    "branch": {
+      "name": "integration/v0.2.0",
+      "rev": "45222497cc71b0bc86eb29bc77a38e573a13806d"
+    }
+  }
+}

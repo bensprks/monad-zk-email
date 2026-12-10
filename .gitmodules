@@ -5,3 +5,6 @@
 	path = contracts/lib/monad-pq-zk
 	url = https://github.com/bensprks/monad-pq-zk
 	branch = integration/v0.2.0
+[submodule "contracts/lib/lean-sphincs"]
+	path = contracts/lib/lean-sphincs
+	url = https://github.com/ethereum/lean-sphincs

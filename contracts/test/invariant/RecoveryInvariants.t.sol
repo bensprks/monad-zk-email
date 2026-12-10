@@ -13,7 +13,8 @@ import {DkimPublicInputs} from "../../src/lib/DkimPublicInputs.sol";
 
 import {MockDkimVerifier} from "../mocks/MockDkimVerifier.sol";
 import {MockEntryPoint} from "../mocks/MockEntryPoint.sol";
-import {TestXmss} from "../lib/TestXmss.sol";
+import {MockSig} from "../lib/MockSig.sol";
+import {MockLeanSphincsVerifier} from "../mocks/MockLeanSphincsVerifier.sol";
 
 /// @notice Shared deployment and the email/user-operation helpers the handler and the invariant use.
 abstract contract RecoveryWorld is Test {
@@ -29,8 +30,6 @@ abstract contract RecoveryWorld is Test {
     HashSigAccount public account;
     bytes32 public slotId;
 
-    TestXmss.Key internal _ownerXmss;
-    uint256 internal _leaf;
     uint256 internal _emails;
 
     function fakeModulus(uint256 seed) internal pure returns (bytes memory m) {
@@ -81,13 +80,13 @@ abstract contract RecoveryWorld is Test {
         module.request(r, abi.encodePacked(keccak256(abi.encodePacked(inputs))));
     }
 
-    /// @notice Runs `data` on the account itself through the EntryPoint, signed by the owner's key on
-    ///         its next one-time leaf.
+    /// @notice Runs `data` on the account itself through the EntryPoint, signed by the owner's key.
     function ownerCall(bytes memory data) internal {
         PackedUserOperation memory op;
         op.sender = address(account);
         op.callData = abi.encodeCall(HashSigAccount.execute, (address(account), 0, data));
-        op.signature = TestXmss.sign(_ownerXmss, _leaf++, entryPoint.getUserOpHash(op));
+        (bytes32 P, bytes32 root) = MockSig.publicKey("owner-key");
+        op.signature = MockSig.sign(P, root, entryPoint.getUserOpHash(op));
         entryPoint.handleOp(op);
     }
 }
@@ -98,14 +97,13 @@ contract RecoveryHandler is RecoveryWorld {
     bool public keyLost;
     uint256 internal _keys = 2;
 
-    uint256 internal constant OWNER_LEAVES = 64;
-
-    /// @dev Generates the owner's key; `setAccount` follows once the account exists.
+    /// @dev `setAccount` follows once the account exists.
     constructor(DkimKeyRegistry registry_, EmailRecoveryModule module_, MockEntryPoint entryPoint_) {
         registry = registry_;
         module = module_;
         entryPoint = entryPoint_;
-        ownerKey = TestXmss.generate(_ownerXmss, "owner-key", OWNER_LEAVES);
+        (bytes32 P, bytes32 root) = MockSig.publicKey("owner-key");
+        ownerKey = MockSig.commitment(P, root);
         slotId = DkimNames.slotId(DOMAIN, SELECTOR);
     }
 
@@ -115,7 +113,7 @@ contract RecoveryHandler is RecoveryWorld {
     }
 
     function _ownerCanSign() internal view returns (bool) {
-        return !keyLost && account.signerKey() == ownerKey && _leaf < OWNER_LEAVES;
+        return !keyLost && account.signerKey() == ownerKey;
     }
 
     // ---- time
@@ -198,7 +196,8 @@ contract RecoveryInvariantsTest is RecoveryWorld {
 
         registry = new DkimKeyRegistry(address(this), GOV_DELAY);
         module = new EmailRecoveryModule(dkimVerifier, registry);
-        HashSigAccountFactory factory = new HashSigAccountFactory(new HashSigAccount(address(entryPoint)));
+        HashSigAccountFactory factory =
+            new HashSigAccountFactory(new HashSigAccount(address(entryPoint), new MockLeanSphincsVerifier()));
         handler = new RecoveryHandler(registry, module, entryPoint);
         account = factory.createAccount(
             handler.ownerKey(),
