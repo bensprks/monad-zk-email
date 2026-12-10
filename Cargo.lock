@@ -125,6 +125,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "leansphincs"
+version = "0.1.0"
+source = "git+https://github.com/symbolicsoft/leansphincs-rs?rev=466894536bf9032231f72fb170184fa564bf1796#466894536bf9032231f72fb170184fa564bf1796"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -156,6 +164,16 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "mze-sign"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "leansphincs",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

@@ -28,6 +28,7 @@ interface comes from [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk)
 | path | what it is |
 |---|---|
 | [`contracts`](contracts) | Foundry, Monad network. `HashSigAccount` (ERC-4337), `HashSigAccountFactory`, `EmailRecoveryModule`, `DkimKeyRegistry`, `DkimPublicInputs`. |
+| [`crates/mze-sign`](crates/mze-sign) | Rust: leanSPHINCS keys and `userOp.signature` for the account, over the pinned [`symbolicsoft/leansphincs-rs`](https://github.com/symbolicsoft/leansphincs-rs) signer (commit `466894536bf9032231f72fb170184fa564bf1796`), checked byte for byte against upstream's Python signer. CLI: `mze-sign`. |
 | [`crates/mze-dkim`](crates/mze-dkim) | Rust: `.eml` parsing, DKIM relaxed/simple canonicalization, native verification, and the prover witness and public inputs from a raw email and its DNS key record. CLI: `mze-witness`. |
 | [`packages/sdk`](packages/sdk) | TypeScript: the Subject command, a `mailto:` link, the email commitment and nullifier, the public-input encoding. |
 | [`docs`](docs) | Design, threat model, DKIM pitfalls, public-input layout, gas. |
@@ -89,7 +90,7 @@ table in [docs/gas.md](docs/gas.md).
 | email `request` (enrol or recover), mock DKIM verifier | 322k | ≈ 9.8M with the real DKIM verifier |
 | `execute` after the timelock | 122k | |
 | account signature check, real leanSPHINCS signature: execution / charged | 95.6k / 250k | |
-| user operation, 1-wei transfer, 5,682-byte signature (mock verifier: real calldata) | 255k | ≈ 255k with a real signature (execution ≈ 130k) |
+| user operation, 1-wei transfer, real 5,682-byte signature: charged (execution) | 255k (129k) | |
 | registry `proposeKey` (new modulus) | 201k | |
 
 ## Requirements
@@ -122,7 +123,9 @@ python3 scripts/gas_bench.py
 
 `UPDATE_FIXTURES=1 cargo test` rewrites
 `contracts/test/fixtures/dkim-statement.json`, which the Solidity and
-TypeScript tests check their public-input encoding against.
+TypeScript tests check their public-input encoding against, and
+`contracts/test/fixtures/lean-sphincs-userops.json`, the real user-operation
+signatures that `HashSigAccount.t.sol` verifies.
 
 ## License
 

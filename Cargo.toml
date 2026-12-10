@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mze-dkim"]
+members = ["crates/mze-dkim", "crates/mze-sign"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,9 @@ repository = "https://github.com/bensprks/monad-zk-email"
 # For the proving crate. Pinned to the monad-pq-zk v0.2.0 integration branch until v0.2.0 is tagged.
 # mze-dkim itself needs no field arithmetic since layout v2 (SHA-256 commitment and nullifier).
 monad-pq-prover = { git = "https://github.com/bensprks/monad-pq-zk", branch = "integration/v0.2.0" }
+# leanSPHINCS signer (a second implementation of ethereum/lean-sphincs; upstream ships only Python).
+# Its signatures are checked byte for byte against upstream's Python vectors in crates/mze-sign.
+leansphincs = { git = "https://github.com/symbolicsoft/leansphincs-rs", rev = "466894536bf9032231f72fb170184fa564bf1796" }
 base64 = "0.22"
 hex = "0.4"
 num-bigint = "0.4"

@@ -11,13 +11,13 @@ is read from an opcode trace (`debug_traceTransaction`, anvil `--steps-tracing`)
 frame's gas, without intrinsic or calldata cost, and the cost of the `STATICCALL` to the verifier
 as seen by the caller (including any cold account access).
 
-leanSPHINCS: the account's signature check (`HashSigAccountHarness.validateSignature`, the exact code
-`validateUserOp` runs) is measured on real signatures from ethereum/lean-sphincs's Python reference
-signer (contracts/test/fixtures/lean-sphincs-vectors.json), with the verifier inherited by the account
-and with a separately deployed `LeanSphincs`. The `handleOp` rows use an account whose verifier is the
-test-only mock (the reference vectors do not sign user-operation hashes); their signatures carry a real
-signature's bytes so calldata costs match. The DKIM email verifier is a mock too, so the `request`
-figures exclude the STARK verifier. Projections are printed separately and labelled as such.
+leanSPHINCS: user operations carry real signatures of their hashes, made by `mze-sign`
+(crates/mze-sign, the pinned Rust signer, built here with `cargo build --release`), and the account's
+implementation verifies them with its inherited `LeanSphincs`. The placement choice is measured on
+upstream's Python-signed vectors through `HashSigAccountHarness.validateSignature` (the exact code
+`validateUserOp` runs), with the verifier inherited and with a separately deployed `LeanSphincs`. The
+DKIM email verifier is a mock, so the `request` figures exclude the STARK verifier. Projections are
+printed separately and labelled as such.
 
 Usage (from the repository root, Foundry 1.9+ on PATH):
   python3 scripts/gas_bench.py            # prints a Markdown table
@@ -45,6 +45,9 @@ DEV_ADDR = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
 GOV_DELAY = 3600
 RECOVERY_DELAY = 86400
 DOMAIN, SELECTOR = "example.com", "s2026"
+# A public test seed for the account's leanSPHINCS key.
+SIGNER_SEED = "0x" + "5a" * 32
+MZE_SIGN = ROOT / "target/release/mze-sign"
 
 # Projections (not measured here). See docs/gas.md for sources.
 PROJECTED = {
@@ -199,6 +202,7 @@ ZERO_ADDR = "0x" + "00" * 20
 
 def bench() -> list[dict]:
     run(["forge", "build"])
+    run(["cargo", "build", "--release", "--quiet", "-p", "mze-sign"], cwd=ROOT)
     rng = random.Random(2026)
     vectors = json.loads((CONTRACTS / "test/fixtures/lean-sphincs-vectors.json").read_text())["vectors"]
     with anvil() as url:
@@ -208,9 +212,7 @@ def bench() -> list[dict]:
         ep = c.deploy("deploy MockEntryPoint (test only)", "test/mocks/MockEntryPoint.sol:MockEntryPoint")
         module = c.deploy("deploy EmailRecoveryModule", "src/EmailRecoveryModule.sol:EmailRecoveryModule", dkim, registry)
         standalone = c.deploy("deploy LeanSphincs (standalone verifier)", "lib/lean-sphincs/evm/src/LeanSphincs.sol:LeanSphincs")
-        c.deploy("deploy HashSigAccount implementation (verifier inherited)", "src/HashSigAccount.sol:HashSigAccount", ep, ZERO_ADDR)
-        mock_sig = c.deploy(None, "test/mocks/MockLeanSphincsVerifier.sol:MockLeanSphincsVerifier")
-        impl = c.deploy(None, "src/HashSigAccount.sol:HashSigAccount", ep, mock_sig)
+        impl = c.deploy("deploy HashSigAccount implementation (verifier inherited)", "src/HashSigAccount.sol:HashSigAccount", ep, ZERO_ADDR)
         factory = c.deploy("deploy HashSigAccountFactory", "src/HashSigAccountFactory.sol:HashSigAccountFactory", impl)
 
         # The account's leanSPHINCS check on real signatures, verifier inherited (warm self-call) and
@@ -256,9 +258,8 @@ def bench() -> list[dict]:
             proof = c.call(dkim, "proofFor(uint32[])(bytes)", "[" + ",".join(map(str, inputs)) + "]")
             c.send(label, module, f"request({REQUEST},bytes)", req, proof)
 
-        # The mock key: P and root of the first reference vector, so signatures carry real bytes.
-        P, root, filler = vectors[0]["P"], vectors[0]["root"], vectors[0]["sig"][2 + 64:]
-        key1 = run(["cast", "keccak", "0x" + P[2:38] + root[2:38]])
+        public_key = run([str(MZE_SIGN), "public-key", SIGNER_SEED], cwd=ROOT)
+        key1 = run(["cast", "keccak", public_key])
         request("module: request (enrol; mock DKIM verifier)", key1)
         c.warp(RECOVERY_DELAY)
         c.send("module: execute (after timelock)", module, "execute(address)", account)
@@ -268,29 +269,19 @@ def bench() -> list[dict]:
         def handle(label: str, call_data: str):
             op = f"({account},0,0x,{call_data},{ZERO32},0,{ZERO32},0x,0x)"
             h = c.call(ep, f"getUserOpHash({USEROP})(bytes32)", op)
-            tag = c.call(mock_sig, "tag(bytes32,bytes32,bytes32,bytes32)(bytes32)", P, root, h, ZERO32)
-            sig = "0x" + P[2:38] + root[2:38] + tag[2:] + filler
+            sig = run([str(MZE_SIGN), "sign", SIGNER_SEED, h], cwd=ROOT)
             op = f"({account},0,0x,{call_data},{ZERO32},0,{ZERO32},0x,{sig})"
             return c.send(label, ep, f"handleOp({USEROP})", op, trace=True)
 
         transfer = run(["cast", "calldata", "execute(address,uint256,bytes)", DEV_ADDR, "1", "0x"])
-        first = handle("account: handleOp 1-wei transfer (mock leanSPHINCS verifier)", transfer)
-        handle("account: handleOp 1-wei transfer again (mock leanSPHINCS verifier)", transfer)
-        inherited = next(r for r in c.rows if r["op"].startswith("account: leanSPHINCS check, real signature (inherited"))
-        # Projection: the same user operation with the real check in place of the mock's.
-        execution = first["execution_gas"] - first["verifier_call_gas"] + inherited["verifier_call_gas"]
-        standard = 21000 + standard_calldata(first) + execution
-        PROJECTED["handleOp_real_signature"] = (
-            f"~{max(first['floor_gas'], standard):,} charged gas: the measured mock-verifier handleOp with the "
-            f"measured inherited-verifier call ({inherited['verifier_call_gas']:,}) in place of the mock's "
-            f"({first['verifier_call_gas']:,}); execution ~{execution:,}, standard cost ~{standard:,}, "
-            f"calldata floor {first['floor_gas']:,}"
-        )
+        first = handle("account: handleOp 1-wei transfer (real leanSPHINCS signature)", transfer)
+        handle("account: handleOp 1-wei transfer again (real leanSPHINCS signature)", transfer)
+        first["standard_gas"] = 21000 + standard_calldata(first) + first["execution_gas"]
 
         # Recovery started and vetoed by the current key.
         request("module: request (recover; mock DKIM verifier)", "0x" + "22" * 32)
         veto = run(["cast", "calldata", "execute(address,uint256,bytes)", module, "0", run(["cast", "calldata", "veto()"])])
-        handle("account: veto via handleOp (mock leanSPHINCS verifier)", veto)
+        handle("account: veto via handleOp (real leanSPHINCS signature)", veto)
 
         c.send("registry: revokeKey", registry, "revokeKey(bytes32)", k1)
         return c.rows

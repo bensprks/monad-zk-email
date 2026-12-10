@@ -4,6 +4,7 @@ pragma solidity ^0.8.30;
 import {LeanSphincs} from "lean-sphincs/LeanSphincs.sol";
 
 import {HashSigAccount} from "../src/HashSigAccount.sol";
+import {HashSigAccountFactory} from "../src/HashSigAccountFactory.sol";
 import {PackedUserOperation} from "../src/interfaces/IAccount.sol";
 import {ILeanSphincsVerifier} from "../src/interfaces/ILeanSphincsVerifier.sol";
 import {MockEntryPoint} from "./mocks/MockEntryPoint.sol";
@@ -170,6 +171,31 @@ contract HashSigAccountTest is Base {
         HashSigAccount impl = new HashSigAccount(address(entryPoint), ILeanSphincsVerifier(address(0)));
         assertEq(address(impl.sigVerifier()), address(impl));
         assertEq(account.SIGNATURE_LENGTH(), 36 + 5646);
+    }
+
+    /// Real signatures of user operation hashes by the Rust signer (`crates/mze-sign`), through
+    /// `validateUserOp` of a factory-made account whose implementation verifies with its inherited
+    /// `LeanSphincs`: accepted for their hash, refused for another hash or with a byte changed.
+    function test_RustSignedUserOpsValidate() public {
+        string memory json = vm.readFile("test/fixtures/lean-sphincs-userops.json");
+        bytes memory publicKey = vm.parseJsonBytes(json, ".publicKey");
+        HashSigAccountFactory real = new HashSigAccountFactory(
+            new HashSigAccount(address(entryPoint), ILeanSphincsVerifier(address(0)))
+        );
+        HashSigAccount acct = real.createAccount(keccak256(publicKey), address(0), "", "rust-signed");
+        PackedUserOperation memory op = buildOp(acct, "");
+        for (uint256 i = 0; i < 3; ++i) {
+            string memory entry = string.concat(".signatures[", vm.toString(i), "]");
+            bytes32 h = vm.parseJsonBytes32(json, string.concat(entry, ".userOpHash"));
+            op.signature = vm.parseJsonBytes(json, string.concat(entry, ".signature"));
+            assertEq(op.signature.length, account.SIGNATURE_LENGTH());
+            vm.startPrank(address(entryPoint));
+            assertEq(acct.validateUserOp(op, h, 0), 0);
+            assertEq(acct.validateUserOp(op, h ^ bytes32(uint256(1)), 0), 1);
+            op.signature[36 + 100] ^= 0x01;
+            assertEq(acct.validateUserOp(op, h, 0), 1);
+            vm.stopPrank();
+        }
     }
 
     /// The Python reference signer's signatures verify through the account's packing, with the

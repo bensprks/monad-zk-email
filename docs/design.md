@@ -73,7 +73,15 @@ Changing parameter sets means deploying a new account implementation.
 Tests use a mock DKIM verifier (`contracts/test/mocks`); it is not a proof
 system. Flow tests sign user operations with a mock leanSPHINCS verifier
 (`MockLeanSphincsVerifier`, same calldata and framing, a keyed hash in place
-of the signature). Real signatures from upstream's Python reference signer
+of the signature). Real signatures of user operation hashes come from
+`crates/mze-sign`, over the pinned
+[`symbolicsoft/leansphincs-rs`](https://github.com/symbolicsoft/leansphincs-rs)
+(commit `466894536bf9032231f72fb170184fa564bf1796`, MIT OR Apache-2.0), whose
+signatures `mze-sign`'s tests check byte for byte against upstream's Python
+vectors. They pass `validateUserOp` in `HashSigAccount.t.sol`
+(`contracts/test/fixtures/lean-sphincs-userops.json`, written by
+`UPDATE_FIXTURES=1 cargo test -p mze-sign`) and sign every user operation in
+`scripts/gas_bench.py`. Real signatures from upstream's Python reference signer
 (`contracts/test/fixtures/lean-sphincs-vectors.json`, copied from the pinned
 tests by `scripts/lean_sphincs_vectors.py`, which CI checks) run through the
 account's own packing and verifier in `contracts/test/HashSigAccount.t.sol`,

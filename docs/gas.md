@@ -7,17 +7,16 @@ the gas limit, so **charged gas** is read from the sender's balance change.
 
 ## Measured
 
-The account's signature check is measured on real leanSPHINCS signatures from
-upstream's Python reference signer
-(`contracts/test/fixtures/lean-sphincs-vectors.json`), through
-`HashSigAccountHarness.validateSignature`: the exact code `validateUserOp`
-runs, with the last four message bytes as a parameter because those vectors
-do not sign user operation hashes. The `handleOp` rows run a whole user
-operation through the account with a **mock** leanSPHINCS verifier; their
-signatures carry a real signature's bytes, so calldata costs are real. The
-DKIM verifier is a **mock** (`contracts/test/mocks`), so the `request` rows
-exclude the STARK verifier. The EntryPoint is a minimal stub that validates
-and executes one operation; a real EntryPoint adds its own overhead.
+User operations carry real leanSPHINCS signatures of their hashes, made by
+`mze-sign` (`crates/mze-sign`, the pinned Rust signer, whose output matches
+upstream's Python signer byte for byte), and the account's implementation
+verifies them with its inherited `LeanSphincs`. The placement rows run
+upstream's Python-signed vectors through `HashSigAccountHarness.validateSignature`,
+the exact code `validateUserOp` runs, with the verifier inherited and with a
+separately deployed `LeanSphincs`. The DKIM verifier is a **mock**
+(`contracts/test/mocks`), so the `request` rows exclude the STARK verifier.
+The EntryPoint is a minimal stub that validates and executes one operation;
+a real EntryPoint adds its own overhead.
 
 Measured on `anvil --network monad` (Foundry 1.9.0), gas limit = estimate.
 *Calldata floor* is EIP-7623's minimum charge (21,000 + 10 per calldata
@@ -45,29 +44,29 @@ cold account access).
 | registry: storeKey (account-chosen modulus) | 324 | 140,381 | 32,070 |  |  |
 | registry: setPolicy (pin) | 100 | 78,349 | 24,040 |  |  |
 | factory: createAccount (clone + initialize + configure) | 260 | 189,888 | 25,550 |  |  |
-| module: request (enrol; mock DKIM verifier) | 452 | 321,528 | 29,930 |  |  |
-| module: execute (after timelock) | 36 | 122,472 | 22,080 |  |  |
-| account: handleOp 1-wei transfer (mock leanSPHINCS verifier) | 6,308 | 255,319 | 255,320 | 54,503 | 10,829 |
-| account: handleOp 1-wei transfer again (mock leanSPHINCS verifier) | 6,308 | 255,319 | 255,320 | 54,503 | 10,829 |
+| module: request (enrol; mock DKIM verifier) | 452 | 321,516 | 29,900 |  |  |
+| module: execute (after timelock) | 36 | 122,460 | 22,050 |  |  |
+| account: handleOp 1-wei transfer (real leanSPHINCS signature) | 6,308 | 255,349 | 255,350 | 129,363 | 85,689 |
+| account: handleOp 1-wei transfer again (real leanSPHINCS signature) | 6,308 | 255,349 | 255,350 | 129,363 | 85,689 |
 | module: request (recover; mock DKIM verifier) | 452 | 321,644 | 29,930 |  |  |
-| account: veto via handleOp (mock leanSPHINCS verifier) | 6,340 | 255,790 | 255,790 | 71,437 | 10,829 |
+| account: veto via handleOp (real leanSPHINCS signature) | 6,340 | 263,164 | 256,060 | 146,462 | 85,854 |
 | registry: revokeKey | 36 | 42,179 | 22,410 |  |  |
 
 ### Reading the table
 
 - **Signature bytes.** `userOp.signature` is 5,682 bytes: the 36-byte public
   key and the 5,646-byte leanSPHINCS signature.
-- **The calldata floor sets the charge.** Every transaction carrying a
-  leanSPHINCS signature is charged exactly its EIP-7623 calldata floor on
-  this node: about 250k for the check alone and 255k for a user operation.
-  Execution plus standard calldata cost is lower, so the signature check's
-  execution does not change the charge. Whether Monad mainnet applies the
-  EIP-7623 floor as `anvil --network monad` does is not checked here; without
-  it, the charge would be the standard cost (projection below).
+- **The calldata floor usually sets the charge.** A transaction carrying a
+  leanSPHINCS signature is charged its EIP-7623 calldata floor on this node
+  whenever execution plus standard calldata cost is lower: 249,980 for the
+  check alone and 255,349 for a 1-wei transfer (execution 129,363). The veto
+  executes more (146,462) and rises above the floor to 263,164. Whether
+  Monad mainnet applies the EIP-7623 floor as `anvil --network monad` does
+  is not checked here.
 - **The account's check** (`validateUserOp`'s signature path) takes 95.6k
   execution gas with the inherited verifier, of which 85.9k is the
   `STATICCALL` to `verify` (upstream reports 82,952 for `verify` itself,
-  warm).
+  warm). Inside a user operation the call measured 85,689.
 - **Inherited vs standalone verifier.** With a separately deployed
   `LeanSphincs`, the call costs 95.6k instead of 85.9k: about 9.7k more, the
   cold account access. A user operation has already loaded the account's
@@ -77,14 +76,17 @@ cold account access).
 - **Stateless.** Repeated user operations cost the same; there is no
   one-time-leaf state to write.
 
-## leanSPHINCS signing (projected, not measured)
+## leanSPHINCS signing
 
-No leanSPHINCS signer has been run for this repository yet; upstream ships
-a pure-Python reference signer (`evm/sphincs.py`) and the Lean spec. The
-figures below are **projections**: Keccak-f permutation counts read from
-`evm/sphincs.py` at the pinned commit, times a measured single-thread
-WASM-with-SIMD Keccak throughput of 5.06M permutations/s in a Web Worker in
-headless Chrome 159 on an Apple M3 Max (**desktop only**; no mobile claim).
+**Measured, native:** `mze-sign` (release build, standard profile) on an
+Apple M3 Max, median of 10 runs including process start: key generation
+13.2 ms (multi-threaded), and about 7.0 ms per additional signature (11
+signatures after one key generation: 90.0 ms).
+
+**Projected, browser (not measured):** Keccak-f permutation counts read from
+upstream's `evm/sphincs.py`, times a measured single-thread WASM-with-SIMD
+Keccak throughput of 5.06M permutations/s in a Web Worker in headless Chrome
+159 on an Apple M3 Max (**desktop only**; no mobile claim).
 
 | operation (standard profile) | Keccak-f permutations | projected time |
 |---|---:|---:|
@@ -117,19 +119,6 @@ repository. Adding the two measurements gives a projection:
 | operation | measured part (mock DKIM verifier) | projected total |
 |---|---:|---:|
 | email `request` (enrol or recover) | 322k | ≈ 9.8M |
-
-A user operation with a real leanSPHINCS signature is a projection too,
-because the reference vectors do not sign user operation hashes: the
-measured mock-verifier `handleOp` (execution 54,503, of which 10,829 is the
-mock's call) with the measured inherited-verifier call (85,891) in its
-place.
-
-| user operation, 1-wei transfer | projected |
-|---|---:|
-| execution gas | ≈ 129.6k |
-| standard cost (21,000 + calldata + execution) | ≈ 244.3k |
-| EIP-7623 calldata floor (measured, same calldata) | 255,320 |
-| charged gas on `anvil --network monad` | ≈ 255.3k |
 
 The total adds the verifier's measured 9.5M (`lb7 q22 qp24`) to the
 measured module path, so it counts the transaction base cost twice; it is an

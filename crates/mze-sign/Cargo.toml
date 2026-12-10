@@ -1,0 +1,15 @@
+[package]
+name = "mze-sign"
+description = "leanSPHINCS signing for monad-zk-email accounts: keys, user operation messages and account signatures"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hex.workspace = true
+leansphincs.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+sha2.workspace = true
