@@ -76,26 +76,31 @@ cold account access).
 - **Stateless.** Repeated user operations cost the same; there is no
   one-time-leaf state to write.
 
-## leanSPHINCS signing
+## leanSPHINCS signing (measured, desktop only)
 
-**Measured, native:** `mze-sign` (release build, standard profile) on an
-Apple M3 Max, median of 10 runs including process start: key generation
-13.2 ms (multi-threaded), and about 7.0 ms per additional signature (11
-signatures after one key generation: 90.0 ms).
+Measured on an Apple M3 Max with `symbolicsoft/leansphincs-rs` at the pinned
+commit (rustc 1.96.0). Each figure is the median of 10 signatures, every one
+verified; the load average was 5.7 to 7.3 during the runs. No mobile device
+has been measured, so there is no mobile claim.
 
-**Projected, browser (not measured):** Keccak-f permutation counts read from
-upstream's `evm/sphincs.py`, times a measured single-thread WASM-with-SIMD
-Keccak throughput of 5.06M permutations/s in a Web Worker in headless Chrome
-159 on an Apple M3 Max (**desktop only**; no mobile claim).
+| signer | profile | key generation | sign | memory |
+|---|---|---:|---:|---:|
+| WASM, Web Worker, headless Chrome 159, 1 thread | standard | 0.054 s | 7.65 ms (6.9–8.4) | 1.2 MiB peak |
+| WASM, Web Worker, headless Chrome 159, 1 thread | automated | 13.38 s | 7.45 ms | 10.1 MiB peak |
+| Rust native, 1 thread | standard | 46 ms | 7.58 ms | 2.3 MiB RSS |
+| Rust native, 1 thread | automated | 12.08 s | 7.72 ms | 11.3 MiB RSS |
+| Rust native, parallel key generation | standard / automated | 5.5 ms / 1.04 s | | |
+| upstream Python reference (`evm/sphincs.py`, CPython 3.11) | standard | 98.4 s | 13.30 s | 17.8 MiB RSS |
 
-| operation (standard profile) | Keccak-f permutations | projected time |
-|---|---:|---:|
-| key generation | 565,258 | ≈ 0.11 s |
-| key generation, automated profile | 144,703,488 | ≈ 29 s |
-| sign, top tree cached (≈ 37 KB of signer state) | ≈ 76,707 | ≈ 15 ms |
-| sign, top tree rebuilt each time | ≈ 641,965 | ≈ 127 ms |
+The Rust signer's public keys and signatures are byte-identical to the
+Python reference's. On one browser thread, automated-profile key generation
+(13.4 s) misses the 10 s desktop target; the standard profile and all
+signing meet it. Spreading key generation over workers would take roughly
+1–2 s, which is a **projection**, not measured.
 
-The automated profile keeps about 9.4 MB of top tree.
+`mze-sign`'s own run on the same machine (release build, standard profile,
+parallel key generation, median of 10 including process start): key
+generation 13.2 ms, about 7.0 ms per signature.
 
 ## DKIM proof verification (measured in `monad-pq-zk`, not here)
 
