@@ -79,9 +79,13 @@ rejects a longer `H` with `Error::HeaderTooLong`.
 2. **Header canonicalization is relaxed.** The last field of `H` is the
    `DKIM-Signature` field, beginning `dkim-signature:` at the start of `H` or
    right after a CRLF, with no CRLF after it. Its `c=` tag value starts with
-   `relaxed`. In relaxed form every field is `name:value\r\n` with no CR or
-   LF inside the value, so splitting `H` on CRLF gives the fields exactly.
-   Emails signed with `simple` header canonicalization are out of scope.
+   `relaxed`. Every CR in `H` is followed by LF and every LF follows a CR, so
+   splitting `H` on CRLF gives the fields exactly. Relaxed canonicalization
+   keeps a bare CR inside a value; `mze-dkim` refuses such a signed field.
+   Outside the From value (rule 4) a field value may hold any other byte,
+   controls and non-ASCII included. Emails signed with `simple` header
+   canonicalization are out of scope, and `mze-dkim` builds no witness for
+   them.
 3. **Signing domain and selector.** In the `DKIM-Signature` field, the value of
    the `d=` tag, lowercased, equals the public domain bytes, and the value of
    the `s=` tag, lowercased, equals the public selector bytes. A tag is matched
@@ -109,7 +113,8 @@ rejects a longer `H` with `Error::HeaderTooLong`.
 
    One value, one mailbox: address lists, groups, `attacker@x.com
    <victim@x.com>` and comments are refused, while `"Doe, John" <j@x.com>`
-   and RFC 2047 encoded-words are accepted. Raw non-ASCII is refused.
+   and RFC 2047 encoded-words are accepted. Controls and bytes `0x7f` and
+   above are refused anywhere in `V`.
    `mze-dkim` (`mail::from_address`) and the circuit implement the same rule;
    `crates/mze-dkim/tests/fixtures` holds signed test emails that exercise it.
 5. **Commitment.** With the lowercased address `A` (1..120 bytes) zero-padded
@@ -127,6 +132,13 @@ rejects a longer `H` with `Error::HeaderTooLong`.
    ```text
    monad-zk-email: set key 0x<64 hex> for account 0x<40 hex> on chain <dec> nonce <dec> expires <dec> via 0x<40 hex>
    ```
+
+   The circuit does not read `h=`. Rules 4 and 6 hold of `H` itself, which
+   is what the signer signed: a verifier builds `H` from exactly the fields
+   `h=` names (RFC 6376 §5.4.2), so a proof shows that the signed `H` holds
+   one From and one Subject field, the ones bound above. `mze-dkim`
+   additionally requires `h=` to name `from` and `subject` and the message to
+   have one From and one Subject field, signed or not.
 
 7. **Nullifier.** With the same salt and the header digest `SHA-256(H)` that
    the signature signs, over a fixed 72-byte preimage (2 SHA-256 blocks):

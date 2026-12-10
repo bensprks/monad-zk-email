@@ -214,8 +214,10 @@ fn lf_line_endings_verify() {
     assert!(witness::build(&lf, &dns_record(&k), DOMAIN, SELECTOR, &salt()).is_ok());
 }
 
+/// `c=simple` headers verify natively, but the statement covers relaxed header canonicalization
+/// only (docs/public-inputs.md, rule 2), so no witness is built.
 #[test]
-fn simple_canonicalization_verifies() {
+fn simple_header_canonicalization_verifies_but_is_out_of_scope() {
     let k = key();
     let cmd = command().text();
     let body = "Body line  \r\n\r\n\r\n";
@@ -229,9 +231,50 @@ fn simple_canonicalization_verifies() {
     let input = format!("{from}{subject}{dkim_prefix}");
     let b = sign(&k, input.as_bytes());
     let eml = format!("{dkim_prefix}{b}\r\n{from}{subject}\r\n{body}");
-    let w = witness::build(eml.as_bytes(), &dns_record(&k), DOMAIN, SELECTOR, &salt()).unwrap();
-    assert!(w.body_hash_ok);
-    assert_eq!(w.from_address, "alice@example.com");
+    let key = dns::parse_key_record(&dns_record(&k)).unwrap();
+    let v = verify::verify(
+        &mail::parse(eml.as_bytes()).unwrap(),
+        &key,
+        DOMAIN,
+        SELECTOR,
+    )
+    .unwrap();
+    assert!(v.body_hash_ok);
+    assert_eq!(v.from_address, "alice@example.com");
+    assert_eq!(
+        witness::build(eml.as_bytes(), &dns_record(&k), DOMAIN, SELECTOR, &salt()).unwrap_err(),
+        Error::Policy("header canonicalization must be relaxed")
+    );
+}
+
+/// The circuit reads `H` as CRLF-separated fields and restricts bytes only in From: other signed
+/// fields may hold controls and non-ASCII, but not a CR or LF outside CRLF.
+#[test]
+fn signed_fields_other_than_from_allow_any_byte_but_a_bare_cr() {
+    let k = key();
+    let cmd = command().text();
+    let bh = STANDARD.encode(Sha256::digest(b""));
+    let tags = format!(
+        "v=1; a=rsa-sha256; c=relaxed/relaxed; d={DOMAIN}; s={SELECTOR}; h=from:subject:x-note; bh={bh}; b="
+    );
+    let build = |note: &str| {
+        let input = format!(
+            "from:alice@example.com\r\nsubject:{cmd}\r\nx-note:{note}\r\ndkim-signature:{tags}"
+        );
+        let b = sign(&k, input.as_bytes());
+        let eml = format!(
+            "DKIM-Signature: {tags}{b}\r\nFrom: alice@example.com\r\nSubject: {cmd}\r\nX-Note: {note}\r\n\r\n"
+        );
+        witness::build(eml.as_bytes(), &dns_record(&k), DOMAIN, SELECTOR, &salt())
+    };
+    assert!(build("a\u{1}b\u{7f}c\u{e9}\\").is_ok());
+    for note in ["a\rb", "a\r"] {
+        assert_eq!(
+            build(note).unwrap_err(),
+            Error::Policy("a signed field holds a CR or LF outside CRLF"),
+            "{note:?}"
+        );
+    }
 }
 
 #[test]
@@ -240,13 +283,17 @@ fn rejects_headers_over_the_circuit_cap() {
     let cmd = command().text();
     let bh = STANDARD.encode(Sha256::digest(b"\r\n"));
     let dkim_prefix = format!(
-        "DKIM-Signature: v=1; a=rsa-sha256; c=simple/simple; d={DOMAIN}; s={SELECTOR}; h=from:subject:x-pad; bh={bh}; b="
+        "DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d={DOMAIN}; s={SELECTOR}; h=from:subject:x-pad; bh={bh}; b="
     );
     let from = "From: alice@example.com\r\n";
     let subject = format!("Subject: {cmd}\r\n");
     let build = |pad_len: usize| {
         let pad = format!("X-Pad: {}\r\n", "a".repeat(pad_len));
-        let input = format!("{from}{subject}{pad}{dkim_prefix}");
+        let input = format!(
+            "from:alice@example.com\r\nsubject:{cmd}\r\nx-pad:{}\r\ndkim-signature:{}",
+            "a".repeat(pad_len),
+            &dkim_prefix["DKIM-Signature: ".len()..]
+        );
         let b = sign(&k, input.as_bytes());
         let eml = format!("{dkim_prefix}{b}\r\n{from}{subject}{pad}\r\n");
         (

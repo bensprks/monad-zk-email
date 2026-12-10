@@ -3,6 +3,7 @@
 use num_bigint::BigUint;
 use serde::Serialize;
 
+use crate::canon::Canon;
 use crate::dns::{self, MODULUS_BYTES};
 use crate::rsa::{self, MulModStep};
 use crate::statement::{self, Command, Salt, Statement};
@@ -53,6 +54,16 @@ pub fn build(
     let key = dns::parse_key_record(dns_txt)?;
     let msg = mail::parse(eml)?;
     let v: Verified = verify::verify(&msg, &key, domain, selector)?;
+    // The circuit splits `H` into fields at CRLF (docs/public-inputs.md, rule 2): header
+    // canonicalization must be relaxed, and no CR or LF may occur outside a CRLF.
+    if v.signature.canon_header != Canon::Relaxed {
+        return Err(Error::Policy("header canonicalization must be relaxed"));
+    }
+    if !crlf_only(&v.header_input) {
+        return Err(Error::Policy(
+            "a signed field holds a CR or LF outside CRLF",
+        ));
+    }
     // The circuit's SHA-256 rows hold the Subject value and the signed headers together.
     let max = statement::max_header_bytes(v.subject.len());
     if v.header_input.len() > max {
@@ -109,6 +120,15 @@ pub fn build(
         command_hash: st.command_hash.to_vec(),
         body_hash_ok: v.body_hash_ok,
         header_input: v.header_input,
+    })
+}
+
+/// True if every CR in `h` is followed by LF and every LF follows a CR.
+fn crlf_only(h: &[u8]) -> bool {
+    h.iter().enumerate().all(|(i, &b)| match b {
+        b'\r' => h.get(i + 1) == Some(&b'\n'),
+        b'\n' => i > 0 && h[i - 1] == b'\r',
+        _ => true,
     })
 }
 
