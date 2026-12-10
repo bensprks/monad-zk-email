@@ -11,11 +11,12 @@
 //! | 247 | 16 | SHA-256 of the Subject value, 16-bit limbs |
 //! | 263 | 16 | nullifier, SHA-256, 16-bit limbs |
 
+use monad_pq_prover::aux_stark::NonCanonicalPublicInput;
 use monad_pq_prover::sha256::chip;
 use monad_pq_prover::{EF, F};
 use p3_field::{PrimeCharacteristicRing, PrimeField32};
 
-use super::rsa::{LIMBS, MODULUS_BYTES};
+use super::rsa::{LIMB_BITS, LIMBS, MODULUS_BYTES};
 
 pub const OFF_MODULUS: usize = 0;
 pub const OFF_DOMAIN: usize = 187;
@@ -91,23 +92,31 @@ pub fn public_inputs(
     out
 }
 
-/// `[N(gamma), RLC(domain), RLC(selector)]` with `RLC(b) = gamma^len + sum b_i gamma^(len-1-i)`.
-/// The verifier also rejects public inputs that are not canonical (see `DkimChallengeValues.sol`);
-/// here non-canonical names make the values meaningless and the proof fails.
-pub fn challenge_values(pv: &[F], gamma: EF) -> Vec<EF> {
+/// `[N(gamma), RLC(domain), RLC(selector)]` with `RLC(b) = gamma^len + sum b_i gamma^(len-1-i)`,
+/// rejecting exactly what `DkimChallengeValues.sol` rejects: a length other than 279, modulus limbs
+/// of `2^11` or more (the RSA chip's no-wraparound bound assumes them below), a top limb other than
+/// 2 or 3, an even modulus, digest limbs of `2^16` or more (the AIR pins digest words only modulo
+/// `2^32`), and names that are not canonical ([`name_bytes`]).
+pub fn challenge_values(pv: &[F], gamma: EF) -> Result<Vec<EF>, NonCanonicalPublicInput> {
+    let v = |i: usize| pv[i].as_canonical_u32();
+    if pv.len() != NUM_PUBLIC
+        || (0..LIMBS).any(|j| v(OFF_MODULUS + j) >= 1 << LIMB_BITS)
+        || !(2..=3).contains(&v(OFF_MODULUS + LIMBS - 1))
+        || v(OFF_MODULUS) & 1 == 0
+        || (OFF_COMMITMENT..NUM_PUBLIC).any(|i| v(i) >= 1 << 16)
+    {
+        return Err(NonCanonicalPublicInput);
+    }
     let n = pv[OFF_MODULUS..OFF_MODULUS + LIMBS]
         .iter()
         .rev()
         .fold(EF::ZERO, |acc, &l| acc * gamma + l);
-    let name = |off: usize| -> EF {
-        let fields: Vec<u32> = pv[off..=off + NAME_ELEMS]
+    let name = |off: usize| -> Result<EF, NonCanonicalPublicInput> {
+        let fields: Vec<u32> = (off..=off + NAME_ELEMS).map(v).collect();
+        let bytes = name_bytes(&fields).ok_or(NonCanonicalPublicInput)?;
+        Ok(bytes
             .iter()
-            .map(|v| v.as_canonical_u32())
-            .collect();
-        name_bytes(&fields).map_or(EF::ZERO, |b| {
-            b.iter()
-                .fold(EF::ONE, |acc, &x| acc * gamma + F::from_u32(u32::from(x)))
-        })
+            .fold(EF::ONE, |acc, &x| acc * gamma + F::from_u32(u32::from(x))))
     };
-    vec![n, name(OFF_DOMAIN), name(OFF_SELECTOR)]
+    Ok(vec![n, name(OFF_DOMAIN)?, name(OFF_SELECTOR)?])
 }

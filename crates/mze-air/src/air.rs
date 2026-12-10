@@ -13,6 +13,7 @@ use super::parser::{
 };
 use super::public::{self, NUM_PUBLIC};
 use super::{COMMIT_LEN, NULLIFIER_LEN, PREFIX_COMMIT, PREFIX_NULLIFIER};
+use monad_pq_prover::aux_stark::NonCanonicalPublicInput;
 use monad_pq_prover::rsa2048::chip as rsa_chip;
 use monad_pq_prover::sha256::chip::{self, Selectors};
 use monad_pq_prover::stark_gen::CHALLENGE_BITS;
@@ -87,14 +88,16 @@ impl monad_pq_prover::aux_stark::AuxAir<F, EF> for DkimAir {
         public_values: &[F],
         challenges: &[EF],
     ) -> RowMajorMatrix<EF> {
-        super::aux::aux_trace(
-            main,
-            &self.challenge_values(public_values, challenges),
-            challenges,
-        )
+        let values = public::challenge_values(public_values, challenges[CH_GAMMA])
+            .expect("public inputs rejected by challenge_values");
+        super::aux::aux_trace(main, &values, challenges)
     }
 
-    fn challenge_values(&self, public_values: &[F], challenges: &[EF]) -> Vec<EF> {
+    fn challenge_values(
+        &self,
+        public_values: &[F],
+        challenges: &[EF],
+    ) -> Result<Vec<EF>, NonCanonicalPublicInput> {
         public::challenge_values(public_values, challenges[CH_GAMMA])
     }
 

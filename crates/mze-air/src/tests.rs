@@ -19,10 +19,10 @@ fn test_challenges() -> [EF; 2] {
     ]
 }
 
-/// Every failing constraint as `(row, "#index file:line")`, at most `max`.
+/// Every failing constraint as `(row, "#index file:line")`, at most `max`; public inputs the
+/// verifier rejects count as one failure.
 pub fn failures(main: &RowMajorMatrix<F>, pv: &[F], max: usize) -> Vec<(usize, String)> {
-    let aux = DkimAir::new().generate_aux_trace(main, pv, &test_challenges());
-    failures_in(main, &aux, pv, 0..main.height(), max)
+    air_check::all_failures(&DkimAir::new(), main, pv, &test_challenges(), max)
 }
 
 /// Like [`failures`], against a given aux trace and only on `rows`.
@@ -71,6 +71,77 @@ fn honest(k: usize) -> (Fixture, RowMajorMatrix<F>, Vec<F>) {
 
 fn assert_rejects(main: &RowMajorMatrix<F>, pv: &[F], what: &str) {
     assert!(!failures(main, pv, 1).is_empty(), "{what} was accepted");
+}
+
+/// The Rust verifier rejects exactly the public inputs `DkimChallengeValues.sol` rejects, one case
+/// per class. The first case adds `2^32` to a digest word through its high limb: the AIR pins digest
+/// words only modulo `2^32`, so every constraint still holds and only the check rejects it.
+#[test]
+fn rejects_non_canonical_public_inputs() {
+    use public::*;
+    let (_, main, pv) = honest(0);
+    let gamma = test_challenges()[air::CH_GAMMA];
+    assert!(public::challenge_values(&pv, gamma).is_ok());
+    let v = |i: usize| pv[i].as_canonical_u32();
+    let set = |i: usize, x: u32| {
+        let mut bad = pv.clone();
+        bad[i] = F::from_u32(x);
+        bad
+    };
+    let aliased = set(OFF_COMMITMENT, v(OFF_COMMITMENT) + (1 << 16));
+    let top = OFF_MODULUS + rsa::LIMBS - 1;
+    let mut long = pv.clone();
+    long.push(F::ZERO);
+    let name_cases = |off: usize, what: &'static str| {
+        let len = v(off) as usize;
+        let last = off + NAME_ELEMS;
+        [
+            (format!("{what} length 0"), set(off, 0)),
+            (format!("{what} length 64"), set(off, MAX_NAME as u32 + 1)),
+            (format!("{what} element 2^24"), set(off + 1, 1 << 24)),
+            (
+                format!("{what} byte past its length"),
+                set(
+                    off + 1 + len / 3,
+                    v(off + 1 + len / 3) | (1 << (8 * (2 - len % 3))),
+                ),
+            ),
+            (format!("{what} last element nonzero"), set(last, 1)),
+        ]
+    };
+    let mut cases = vec![
+        ("digest word + 2^32".to_string(), aliased),
+        (
+            "commitment limb 2^16".into(),
+            set(OFF_COMMITMENT + 1, 1 << 16),
+        ),
+        (
+            "command hash limb 2^16".into(),
+            set(OFF_COMMAND + 7, 1 << 16),
+        ),
+        (
+            "nullifier limb 2^16".into(),
+            set(OFF_NULLIFIER + 15, 1 << 16),
+        ),
+        (
+            "modulus limb 2^11".into(),
+            set(OFF_MODULUS + 100, 1 << rsa::LIMB_BITS),
+        ),
+        ("top modulus limb 1".into(), set(top, 1)),
+        ("top modulus limb 4".into(), set(top, 4)),
+        ("even modulus".into(), set(OFF_MODULUS, v(OFF_MODULUS) ^ 1)),
+        ("short".into(), pv[..NUM_PUBLIC - 1].to_vec()),
+        ("long".into(), long),
+    ];
+    cases.extend(name_cases(OFF_DOMAIN, "domain"));
+    cases.extend(name_cases(OFF_SELECTOR, "selector"));
+    for (what, bad) in cases {
+        assert!(
+            public::challenge_values(&bad, gamma).is_err(),
+            "{what} was accepted"
+        );
+        assert_rejects(&main, &bad, &what);
+    }
 }
 
 fn rows_where(main: &RowMajorMatrix<F>, pred: impl Fn(&[F]) -> bool) -> Vec<usize> {
@@ -533,10 +604,11 @@ fn rejects_non_canonical_digest_public_inputs() {
 }
 
 /// The chip pins digest limbs only modulo `2^32`: a nullifier word `(lo + 2^16, hi - 1)` carried
-/// through the last feed-forward addition satisfies the AIR with matching public inputs. The
-/// verifier's hook (`DkimChallengeValues`) rejects public limbs `>= 2^16`, which closes this.
+/// through the last feed-forward addition satisfies every constraint with matching public inputs.
+/// Only the range check on public limbs (`challenge_values` here, `DkimChallengeValues` on chain)
+/// rejects it.
 #[test]
-fn public_digest_limbs_rely_on_the_hook_range_check() {
+fn public_digest_limbs_rely_on_the_range_check() {
     let mut tried = 0;
     for k in 0..FIXTURES.len() {
         let (_, main, pv) = honest(k);
@@ -558,8 +630,12 @@ fn public_digest_limbs_rely_on_the_hook_range_check() {
             let mut bad = pv.clone();
             bad[lo] += F::from_u32(1 << 16);
             bad[hi] -= F::ONE;
-            assert!(failures(&m, &bad, 1).is_empty(), "H_{word}");
             assert!(bad[lo].as_canonical_u32() >= 1 << 16);
+            assert_eq!(
+                failures(&m, &bad, usize::MAX),
+                [(0, "public inputs: non-canonical".to_string())],
+                "H_{word}"
+            );
         }
     }
     assert!(tried > 0, "no fixture has a feed-forward carry to lower");
