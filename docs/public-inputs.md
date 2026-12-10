@@ -44,7 +44,9 @@ Notes:
   at 65537. The verifier evaluates N(γ) from these limbs.
 - **Domain and selector** are lowercase ASCII `[a-z0-9._-]`, as in
   `DkimNames.sol`. The circuit lowercases the `d=` and `s=` values it reads
-  before comparing.
+  before comparing. The verifier's challenge-value hook (and the Rust
+  `public::challenge_values`) rejects any other byte within the length, so
+  a name outside this set never reaches the circuit.
 - **Digests** (commitment, command hash, nullifier) are 32 bytes. Limb i is
   the big-endian `uint16` at bytes [2i, 2i+2), so every limb is below 2^16
   (and p), and each `bytes32` has exactly one encoding. A single 32-bit word

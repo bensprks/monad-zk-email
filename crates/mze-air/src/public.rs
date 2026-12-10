@@ -39,7 +39,8 @@ pub fn digest_fifo_col(k: usize) -> usize {
 }
 
 /// Bytes of a name field (`len`, then 21 elements), or `None` if not canonical: length 1..=63,
-/// elements below `2^24`, zero beyond the length.
+/// elements below `2^24`, zero beyond the length, and every name byte one of `a-z 0-9 - . _` (the
+/// canonical DKIM name form of `mze-dkim` and `DkimNames`).
 pub fn name_bytes(fields: &[u32]) -> Option<Vec<u8>> {
     let len = fields[0] as usize;
     if !(1..=MAX_NAME).contains(&len) {
@@ -56,7 +57,8 @@ pub fn name_bytes(fields: &[u32]) -> Option<Vec<u8>> {
         return None;
     }
     out.truncate(len);
-    Some(out)
+    let canonical = |b: &u8| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_');
+    out.iter().all(canonical).then_some(out)
 }
 
 fn pack_name(name: &[u8]) -> Vec<u32> {

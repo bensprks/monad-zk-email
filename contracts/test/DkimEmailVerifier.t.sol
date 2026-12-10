@@ -196,6 +196,15 @@ contract DkimEmailVerifierTest is Test {
         _expectHookRevert(probe, pis, ch, OFF_SELECTOR, 64);
         _expectHookRevert(probe, pis, ch, OFF_DOMAIN + 21, 1);
         _expectHookRevert(probe, pis, ch, OFF_SELECTOR + 1, pis[OFF_SELECTOR + 1] + (1 << 24));
+        // A name byte outside `a-z 0-9 - . _`: upper case, punctuation, a UTF-8 lead byte.
+        uint256[3] memory outside = [uint256(0x41), 0x21, 0xc3];
+        uint256[2] memory names = [OFF_DOMAIN, OFF_SELECTOR];
+        for (uint256 k = 0; k < outside.length; ++k) {
+            for (uint256 j = 0; j < names.length; ++j) {
+                uint256 e = names[j] + 1;
+                _expectHookRevert(probe, pis, ch, e, (pis[e] & 0xffff) | (outside[k] << 16));
+            }
+        }
         // Wrong length.
         vm.expectRevert(DkimChallengeValues.NonCanonicalPublicInput.selector);
         probe.challengeValues(new uint256[](NUM_PUBLIC - 1), ch);

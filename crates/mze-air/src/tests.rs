@@ -93,6 +93,7 @@ fn rejects_non_canonical_public_inputs() {
     let top = OFF_MODULUS + rsa::LIMBS - 1;
     let mut long = pv.clone();
     long.push(F::ZERO);
+    let first_byte = |off: usize, b: u8| set(off + 1, v(off + 1) & 0xffff | u32::from(b) << 16);
     let name_cases = |off: usize, what: &'static str| {
         let len = v(off) as usize;
         let last = off + NAME_ELEMS;
@@ -108,6 +109,9 @@ fn rejects_non_canonical_public_inputs() {
                 ),
             ),
             (format!("{what} last element nonzero"), set(last, 1)),
+            (format!("{what} byte A"), first_byte(off, b'A')),
+            (format!("{what} byte !"), first_byte(off, b'!')),
+            (format!("{what} byte 0xc3"), first_byte(off, 0xc3)),
         ]
     };
     let mut cases = vec![

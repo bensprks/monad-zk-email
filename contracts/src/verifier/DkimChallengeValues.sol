@@ -4,6 +4,7 @@ pragma solidity ^0.8.30;
 import {EF5, KoalaBear5} from "monad-pq-zk/fields/KoalaBear5.sol";
 import {UniStarkVerifier} from "monad-pq-zk/stark/UniStarkVerifier.sol";
 import {IDkimEmailVerifier} from "../interfaces/IDkimEmailVerifier.sol";
+import {DkimNames} from "../lib/DkimNames.sol";
 import {DkimPublicInputs} from "../lib/DkimPublicInputs.sol";
 
 /// @title DkimChallengeValues
@@ -66,7 +67,7 @@ abstract contract DkimChallengeValues is UniStarkVerifier, IDkimEmailVerifier {
     }
 
     /// @dev Horner RLC (seeded with 1) of a name field: `len` in 1..63, then 21 elements of three
-    ///      big-endian bytes each, zero beyond `len`.
+    ///      big-endian bytes each, every byte below `len` in `DkimNames.ALLOWED`, zero beyond `len`.
     function _nameRlc(uint256[] memory pv, uint256 off, EF5 gamma) private pure returns (EF5 acc) {
         uint256 len = pv[off];
         if (len == 0 || len > MAX_NAME) revert NonCanonicalPublicInput();
@@ -79,6 +80,8 @@ abstract contract DkimChallengeValues is UniStarkVerifier, IDkimEmailVerifier {
                 uint256 i = 3 * e + b;
                 uint256 byteVal = (v >> (16 - 8 * b)) & 0xff;
                 if (i < len) {
+                    // forge-lint: disable-next-line(require-revert-in-loop)
+                    if ((DkimNames.ALLOWED >> byteVal) & 1 == 0) revert NonCanonicalPublicInput();
                     acc = acc.mul(gamma).add(EF5.wrap(byteVal));
                 } else if (byteVal != 0) {
                     revert NonCanonicalPublicInput();
