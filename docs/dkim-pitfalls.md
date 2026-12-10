@@ -90,7 +90,13 @@ exact slot.
 
 From values of the form `Display Name <addr>` use the address in angle
 brackets, so `"bob@evil.example" <alice@example.com>` yields
-`alice@example.com`. Groups, address lists, quoted local parts and
+`alice@example.com`. A From value must name exactly one mailbox. A parser
+that takes "the last `<...>`" is not enough: `attacker@corp.com,
+<victim@corp.com>` holds two mailboxes, and picking the angle address would
+let an employee of `corp.com` act for a colleague. So any `,` `;` or `:`, a
+second `<` or `>`, or text after the closing `>` is refused (exact grammar in
+[public-inputs](public-inputs.md), rule 4). Groups, address lists, comments,
+quoted local parts, quoted display names containing a comma and
 internationalized (SMTPUTF8) addresses are refused. Addresses are lowercased
 before they are committed. That matches how large providers treat mailboxes,
 though RFC 5321 lets the local part be case-sensitive.

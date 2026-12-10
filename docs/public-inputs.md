@@ -83,10 +83,20 @@ rejects a longer `H` with `Error::HeaderTooLong`.
    only at the start of a tag-spec: right after the field's colon or after a
    `;`, optionally followed by one space. Values such as `bh=` may contain `=`.
 4. **From.** Exactly one field of `H` starts with `from:` at a line start.
-   The address is the text inside the last `<…>` of its value if there is one,
-   otherwise the whole value; it contains no whitespace, quotes, `<`, `>` or
-   `,`. It is lowercased. Its domain (after the last `@`) equals the public
-   domain exactly; subdomains do not match.
+   Its value `V` (the bytes between `from:` and the CRLF) must match exactly:
+
+   - `V` contains none of `,` `;` `:`, at most one `<` and at most one `>`;
+   - if `V` contains `<`, then `V = D "<" A ">"` with `>` the last byte of
+     `V`, and the display name `D` (possibly empty) is any other bytes;
+     otherwise `V = A`;
+   - the address `A` is 1..120 bytes, each in `0x21..0x7e` and none of
+     `" ( ) , ; : < > \ [ ]`, with exactly one `@`, neither first nor last.
+
+   `A` is lowercased. Its domain (after the `@`) equals the public domain
+   exactly; subdomains do not match. This refuses groups, address lists,
+   comments and quoted display names that contain a comma: one value, one
+   mailbox. `mze-dkim` (`mail::from_address`) and the circuit implement the
+   same rule.
 5. **Commitment.** With the lowercased address `A` (1..120 bytes) zero-padded
    to 120 bytes, over a fixed 161-byte preimage (3 SHA-256 blocks):
 

@@ -9,7 +9,7 @@ use crate::{Error, Result, rsa};
 pub const MAX_NAME_BYTES: usize = 63;
 pub const NAME_ELEMS: usize = 21;
 /// Longest From address the commitment absorbs.
-pub const MAX_ADDRESS_BYTES: usize = 120;
+pub const MAX_ADDRESS_BYTES: usize = crate::mail::MAX_ADDRESS_BYTES;
 /// SHA-256 blocks the circuit has for the Subject value `S` and the signed headers `H` together.
 pub const SUBJECT_AND_HEADER_BLOCKS: usize = 40;
 /// Longest Subject value that fits in 4 SHA-256 blocks. Every command with chain id, nonce and

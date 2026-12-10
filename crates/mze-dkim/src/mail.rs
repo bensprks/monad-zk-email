@@ -117,43 +117,60 @@ pub(crate) fn trim_end_wsp(s: &[u8]) -> &[u8] {
     &s[..end]
 }
 
-/// Extracts the single mailbox address of a From value (already unfolded), lowercased.
-/// Accepts `addr@domain` or `Display Name <addr@domain>`; rejects groups and address lists.
+/// Longest address the statement accepts (the commitment's fixed width).
+pub const MAX_ADDRESS_BYTES: usize = 120;
+
+/// Extracts the single mailbox address of a relaxed-canonical From value `V`, lowercased.
+///
+/// The grammar, identical to the DKIM circuit's (`docs/public-inputs.md`, rule 4):
+///
+/// - `V` contains none of `,` `;` `:`, at most one `<` and at most one `>`.
+/// - If `V` contains `<`, then `V = D "<" A ">"` with `>` its last byte; the display name `D`
+///   (possibly empty) may hold any other bytes. Otherwise `V = A`.
+/// - `A` is 1..=120 bytes in `0x21..=0x7e`, none of `" ( ) , ; : < > \ [ ]`, with exactly one
+///   `@` that is neither its first nor its last byte.
+///
+/// Groups, address lists, comments and quoted display names containing a comma are refused.
 pub fn from_address(value: &[u8]) -> Result<String> {
-    let value = std::str::from_utf8(value).map_err(|_| Error::Message("From is not UTF-8"))?;
-    let addr = match value.rfind('<') {
-        Some(open) => {
-            let close = value[open..]
-                .find('>')
-                .ok_or(Error::Message("unterminated angle address"))?
-                + open;
-            if !value[close + 1..].trim().is_empty() {
-                return Err(Error::Policy("From must hold exactly one mailbox"));
+    const ONE: Error = Error::Policy("From must hold exactly one mailbox");
+    if value.iter().any(|&b| matches!(b, b',' | b';' | b':')) {
+        return Err(ONE);
+    }
+    let count = |c: u8| value.iter().filter(|&&b| b == c).count();
+    let addr = match (count(b'<'), count(b'>')) {
+        (0, 0) => value,
+        (1, 1) => {
+            let open = value.iter().position(|&b| b == b'<').unwrap();
+            if value.last() != Some(&b'>') {
+                return Err(ONE);
             }
-            if value[..open].contains('<') {
-                return Err(Error::Policy("From must hold exactly one mailbox"));
-            }
-            &value[open + 1..close]
+            &value[open + 1..value.len() - 1]
         }
-        None => value.trim(),
+        _ => return Err(ONE),
     };
-    if addr.contains(',') || addr.contains(';') {
-        return Err(Error::Policy("From must hold exactly one mailbox"));
-    }
-    if addr.is_empty()
-        || addr
-            .bytes()
-            .any(|b| b <= b' ' || b >= 0x7f || b == b'"' || b == b'<' || b == b'>' || b == b'\\')
-    {
+    let bad = |b: u8| {
+        !(0x21..=0x7e).contains(&b)
+            || matches!(
+                b,
+                b'"' | b'(' | b')' | b',' | b';' | b':' | b'<' | b'>' | b'\\' | b'[' | b']'
+            )
+    };
+    if addr.is_empty() || addr.len() > MAX_ADDRESS_BYTES || addr.iter().any(|&b| bad(b)) {
         return Err(Error::Policy("unsupported From address syntax"));
     }
-    let at = addr
-        .rfind('@')
-        .ok_or(Error::Policy("From address has no domain"))?;
-    if at == 0 || at + 1 == addr.len() || addr[..at].contains('@') {
-        return Err(Error::Policy("unsupported From address syntax"));
+    let ats: Vec<usize> = addr
+        .iter()
+        .enumerate()
+        .filter(|&(_, &b)| b == b'@')
+        .map(|(i, _)| i)
+        .collect();
+    match ats[..] {
+        [at] if at != 0 && at + 1 != addr.len() => {}
+        [] => return Err(Error::Policy("From address has no domain")),
+        _ => return Err(Error::Policy("unsupported From address syntax")),
     }
-    Ok(addr.to_ascii_lowercase())
+    // Every byte is printable ASCII, so this is valid UTF-8.
+    Ok(String::from_utf8(addr.to_ascii_lowercase()).unwrap())
 }
 
 /// The domain part of a lowercased address.
@@ -183,21 +200,69 @@ mod tests {
 
     #[test]
     fn from_address_forms() {
+        let ok = |v: &[u8]| from_address(v).unwrap();
+        assert_eq!(ok(b"Alice@Example.com"), "alice@example.com");
+        assert_eq!(ok(b"\"Alice\" <alice@example.com>"), "alice@example.com");
         assert_eq!(
-            from_address(b"Alice@Example.com").unwrap(),
+            ok(b"Alice Example <alice@example.com>"),
             "alice@example.com"
         );
+        assert_eq!(ok(b"<alice@example.com>"), "alice@example.com");
         assert_eq!(
-            from_address(b"\"Alice\" <alice@example.com>").unwrap(),
+            ok(b"\"bob@evil.test\" <alice@example.com>"),
             "alice@example.com"
         );
-        // The address in angle brackets wins over an address-like display name.
+        // Non-ASCII display names are fine; the address itself must be ASCII.
+        assert_eq!(ok("Zoë <zoe@example.com>".as_bytes()), "zoe@example.com");
         assert_eq!(
-            from_address(b"\"bob@evil.test\" <alice@example.com>").unwrap(),
-            "alice@example.com"
+            ok(b"=?UTF-8?B?WsO2ZQ==?= <zoe@example.com>"),
+            "zoe@example.com"
         );
-        assert!(from_address(b"a@x.com, b@y.com").is_err());
-        assert!(from_address(b"<a@x.com>, <b@y.com>").is_err());
-        assert!(from_address(b"no-domain").is_err());
+    }
+
+    #[test]
+    fn from_address_refuses_more_than_one_mailbox() {
+        for v in [
+            // A second mailbox before an angle address: the old parser returned the victim.
+            &b"attacker@corp.com, <victim@corp.com>"[..],
+            b"attacker@corp.com; <victim@corp.com>",
+            b"a@x.com, b@y.com",
+            b"<a@x.com>, <b@y.com>",
+            b"Attacker <attacker@corp.com> <victim@corp.com>",
+            b"<victim@corp.com> attacker@corp.com",
+            b"<victim@corp.com> <attacker@corp.com>",
+            b"group: a@x.com, b@y.com;",
+            b"undisclosed-recipients:;",
+            b"\"Doe, John\" <john@example.com>",
+            b"Name <a@x.com",
+            b"Name a@x.com>",
+            b"<a@x.com> trailing",
+        ] {
+            assert!(from_address(v).is_err(), "{}", String::from_utf8_lossy(v));
+        }
+    }
+
+    #[test]
+    fn from_address_refuses_bad_addresses() {
+        for v in [
+            &b""[..],
+            b"<>",
+            b"no-domain",
+            b"@example.com",
+            b"alice@",
+            b"a@b@example.com",
+            b"alice@example.com (Victim <victim@example.com>)",
+            b"alice@example.com (comment)",
+            b"al ice@example.com",
+            b"\"alice\"@example.com",
+            b"alice@[127.0.0.1]",
+            "zoë@example.com".as_bytes(),
+        ] {
+            assert!(from_address(v).is_err(), "{}", String::from_utf8_lossy(v));
+        }
+        let long = format!("{}@example.com", "a".repeat(MAX_ADDRESS_BYTES - 11));
+        assert_eq!(long.len(), MAX_ADDRESS_BYTES + 1);
+        assert!(from_address(long.as_bytes()).is_err());
+        assert!(from_address(&long.as_bytes()[1..]).is_ok());
     }
 }
