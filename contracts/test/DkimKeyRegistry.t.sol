@@ -3,9 +3,39 @@ pragma solidity ^0.8.30;
 
 import {DkimKeyRegistry} from "../src/DkimKeyRegistry.sol";
 import {DkimNames} from "../src/lib/DkimNames.sol";
+import {KeyStore} from "../src/lib/KeyStore.sol";
 import {Base} from "./Base.t.sol";
 
+contract KeyStoreHarness {
+    function write(bytes memory modulus) external returns (address) {
+        return KeyStore.write(modulus);
+    }
+
+    function read(address pointer) external view returns (bytes memory) {
+        return KeyStore.read(pointer);
+    }
+}
+
 contract DkimKeyRegistryTest is Base {
+    function test_ConstructorRejectsZeroGovernanceAndDelay() public {
+        vm.expectRevert(DkimKeyRegistry.ZeroGovernance.selector);
+        new DkimKeyRegistry(address(0), GOV_DELAY);
+        vm.expectRevert(DkimKeyRegistry.ZeroDelay.selector);
+        new DkimKeyRegistry(address(this), 0);
+    }
+
+    function test_KeyStoreWriteRequiresExactLength() public {
+        KeyStoreHarness h = new KeyStoreHarness();
+        vm.expectRevert(KeyStore.BadModulusLength.selector);
+        h.write(new bytes(255));
+        vm.expectRevert(KeyStore.BadModulusLength.selector);
+        h.write(new bytes(257));
+        address ptr = h.write(modulus1);
+        assertEq(h.read(ptr), modulus1);
+        assertEq(ptr.code.length, 257);
+        assertEq(uint8(ptr.code[0]), 0);
+    }
+
     address internal constant ACCOUNT = address(0xA11CE);
 
     function test_ActiveKeyResolves() public view {

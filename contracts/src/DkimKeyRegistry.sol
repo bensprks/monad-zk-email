@@ -71,6 +71,7 @@ contract DkimKeyRegistry {
     error NoActiveKey();
     error PinMismatch();
     error ZeroDelay();
+    error ZeroGovernance();
 
     modifier onlyGovernance() {
         if (msg.sender != governance) revert NotGovernance();
@@ -79,6 +80,7 @@ contract DkimKeyRegistry {
 
     constructor(address governance_, uint64 governanceDelay_) {
         if (governanceDelay_ == 0) revert ZeroDelay();
+        if (governance_ == address(0)) revert ZeroGovernance();
         governance = governance_;
         governanceDelay = governanceDelay_;
         emit GovernanceTransferred(address(0), governance_);

@@ -11,9 +11,12 @@ library KeyStore {
     uint256 internal constant MODULUS_BYTES = 256;
 
     error KeyStoreWriteFailed();
+    error BadModulusLength();
 
     /// @notice Deploys a data contract holding `modulus` (exactly `MODULUS_BYTES` long).
     function write(bytes memory modulus) internal returns (address pointer) {
+        // The initcode below returns exactly MODULUS_BYTES + 1 bytes of code.
+        if (modulus.length != MODULUS_BYTES) revert BadModulusLength();
         // Initcode: PUSH2 (n+1) DUP1 PUSH1 0x0a RETURNDATASIZE CODECOPY RETURNDATASIZE RETURN, then 0x00.
         bytes memory initcode = abi.encodePacked(hex"61010180600a3d393df3", hex"00", modulus);
         assembly ("memory-safe") {
