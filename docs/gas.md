@@ -58,22 +58,32 @@ So the account inlines the library. Height 14 costs about 3.1k gas and 128
 bytes more per operation than height 10, and gives each key 16,384 one-time
 leaves instead of 1,024.
 
+## DKIM proof verification (measured in `monad-pq-zk`, not here)
+
+The layout-v2 DKIM statement's verifier, measured in `monad-pq-zk` on top of
+integration `b04f8c5` (charged gas on `anvil --network monad`; proving on an
+Apple M3 Max):
+
+| configuration (100-bit) | proof | charged gas | proving time | prover RSS |
+|---|---:|---:|---:|---:|
+| `lb7 q22 qp24` | 114 KB | 9.5M | 1.8 s (16 threads) | 7.8 GiB |
+| `lb3 q52` | 198 KB | 13.9M | 0.39 s | 0.54 GiB |
+
+The layout-v1 verifier, with the commitment and nullifier in Rescue-24,
+measured 11.2M.
+
 ## Projected (not measured)
 
-None of these is measured in this repository.
-
-| item | figure | source |
-|---|---|---|
-| DKIM email STARK verification (100-bit), layout v2 | ≈ 9.5M charged gas; proof ≈ 114–116 KB of calldata | projection: the layout-v1 verifier measured 11.2M charged gas on `anvil --network monad` in `monad-pq-zk`, and moving the commitment and nullifier from Rescue-24 to SHA-256 is projected to save about 1.7M |
-
-Putting them together (a projection, not a measurement):
+The module has not yet been run against the real verifier in this
+repository. Adding the two measurements gives a projection:
 
 | operation | measured part (mock DKIM verifier) | projected total |
 |---|---:|---:|
 | email `request` (enrol or recover) | 322k | ≈ 9.8M |
 
-The total adds the verifier projection to the measured module path and so
-counts the transaction base cost twice; it is an upper estimate.
+The total adds the verifier's measured 9.5M (`lb7 q22 qp24`) to the
+measured module path, so it counts the transaction base cost twice; it is an
+upper estimate.
 
 `request` excluding the verifier: resolving the key (registry call, cold
 `EXTCODECOPY` of the modulus), splitting it into 187 limbs, building and

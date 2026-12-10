@@ -38,7 +38,8 @@ DOMAIN, SELECTOR = "example.com", "s2026"
 
 # Projections (not measured here). See docs/gas.md for sources.
 PROJECTED = {
-    "dkim_verify": "~9.5M charged gas, layout v2 (100-bit; proof ~114-116 KB of calldata)",
+    "request_total": "~9.8M charged gas: this module path plus the layout-v2 DKIM verifier, which "
+    "monad-pq-zk measured at 9.5M (100-bit lb7 q22 qp24, 114 KB proof)",
 }
 
 

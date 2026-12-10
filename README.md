@@ -65,8 +65,10 @@ Details: [design](docs/design.md) · [threat model](docs/threat-model.md) ·
 
 ## Gas (Monad, charged = gas limit)
 
-Measured on `anvil --network monad`, except the DKIM proof verifier, which is
-a mock and whose cost is a projection. Full table in [docs/gas.md](docs/gas.md).
+Measured on `anvil --network monad`. In this repository the DKIM proof
+verifier is a mock; `monad-pq-zk` measured the real one at 9.5M charged gas
+(100-bit, 114 KB proof), and the `request` total adds the two, a projection.
+Full table in [docs/gas.md](docs/gas.md).
 
 | operation | measured | projected with the real DKIM verifier |
 |---|---:|---:|

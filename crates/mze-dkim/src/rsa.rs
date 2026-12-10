@@ -29,6 +29,9 @@ pub fn encoded_message(digest: &[u8; 32]) -> [u8; MODULUS_BYTES] {
 }
 
 /// Checks `signature^65537 mod n == EM(digest)`, with `signature < n` and exactly 256 bytes.
+///
+/// `signature < n` is RFC 8017's RSAVP1 range check, kept here as input hygiene. The circuit does
+/// not need it: it proves only the congruence, and the nullifier does not depend on the signature.
 pub fn verify(n: &BigUint, signature: &[u8], digest: &[u8; 32]) -> bool {
     if signature.len() != MODULUS_BYTES {
         return false;

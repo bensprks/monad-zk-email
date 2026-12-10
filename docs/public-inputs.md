@@ -66,11 +66,16 @@ the decimal chain id, nonce and expiry; with up to 29 digits between them
 bytes, 4 blocks, and `H` may be up to **2295 bytes** (36 blocks). `mze-dkim`
 rejects a longer `H` with `Error::HeaderTooLong`.
 
-1. **Signature.** `s < N` and `s^65537 ≡ EM (mod N)`, where
+1. **Signature.** `s^65537 ≡ EM (mod N)`, where
    `EM = 0x00 01 FF…FF 00 || DigestInfo(SHA-256) || SHA-256(H)`.
    `crates/mze-dkim` emits the 17 modular multiplications
    (16 squarings, then one multiplication by `s`) as `a·b = q·N + r`
-   with every value in 187 limbs of 11 bits.
+   with every value in 187 limbs of 11 bits. The circuit does not require
+   `s < N`: the last `r` must equal `EM`, which is built from the public
+   digest, so any `s` that fits the limbs and satisfies the congruence
+   proves the same statement. `s` and `s + N` give the same nullifier,
+   which hashes `H`, not `s`. `mze-dkim` still rejects `s ≥ N` natively, as
+   RFC 8017's RSAVP1 does.
 2. **Header canonicalization is relaxed.** The last field of `H` is the
    `DKIM-Signature` field, beginning `dkim-signature:` at the start of `H` or
    right after a CRLF, with no CRLF after it. Its `c=` tag value starts with

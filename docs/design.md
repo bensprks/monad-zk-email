@@ -99,9 +99,9 @@ involved.
   the circuit and stored or compared on chain as `bytes32`. The circuit
   already has SHA-256 for DKIM, so they add 5 compression blocks (3 for the
   commitment, 2 for the nullifier) and no second hash. An earlier layout used
-  `monad-pq-zk`'s Rescue-24, which cost about 1.86M of the verifier's gas
-  (measured in `monad-pq-zk`); SHA-256 on the existing rows is projected to
-  save about 1.7M gas, a projection, not yet measured. The price is a smaller
+  `monad-pq-zk`'s Rescue-24, which cost about 1.86M of the verifier's gas;
+  with SHA-256 on the existing rows the verifier went from 11.2M to 9.5M
+  charged gas (both measured in `monad-pq-zk`). The price is a smaller
   header budget: the Subject and signed headers share 40 SHA-256 blocks, which
   leaves 2295 bytes of signed headers next to the standard command.
 - **Hashes.** Long-lived state uses Keccak-256, SHA-256, or `monad-pq-zk`'s
