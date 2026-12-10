@@ -11,8 +11,8 @@ key can **veto** it during that time.
 |---|---|---|
 | current PQ key | everything: transfers, key rotation, veto, change recovery settings, pin or override DKIM keys | |
 | DKIM email from the owner's address | start a key change (enrol or recover) | change the key before the delay; act if vetoed; reuse an email |
-| registry governance | add or rotate a slot's key after its own delay; revoke a key at once | touch an account that overrides the slot; skip the account's delay |
-| anyone | submit a proof; execute after the delay; activate a governance proposal after its delay | alter any field the proof binds |
+| registry governance | add or rotate a slot's key after its own delay; revoke a key at once | touch an account that overrides the slot; make an account that pins or overrides accept another slot; skip the account's delay |
+| anyone | submit a proof; execute after the delay; activate a governance proposal after its delay | alter any field the proof binds; time an activation to kill a pending request |
 
 ## RSA is not post-quantum
 
@@ -24,7 +24,11 @@ and pass the statement. The design accepts this and limits the damage:
   account). An enrolment (no key yet) waits the fixed `ENROL_DELAY` (1 day):
   with no key there is no veto, so a longer per-account delay would only slow
   the owner down; the fixed delay leaves registry governance and watchers a
-  window to revoke a compromised DKIM key, which drops the request.
+  window to revoke a compromised DKIM key, which drops the request. The
+  module takes the account's word for it: an account whose `signerKey()` is
+  zero is enrolling. `HashSigAccount` cannot return to a zero key, and another
+  account implementation that reported zero while holding a key would only
+  shorten its own timelock.
 - **Veto.** The current PQ key cancels a pending change with
   `EmailRecoveryModule.veto()`. Wallets must watch for `KeyChangeRequested`
   and alert the owner. A veto does not depend on RSA.
@@ -45,12 +49,36 @@ Residual risks:
   them a proof and gas, and the owner a veto transaction.
 - **Stale requests.** A pending change can execute only within
   `EXECUTION_WINDOW` (7 days) after its timelock; after that `execute` drops
-  it and a new email replaces it. Removing the module (`setRecoveryModule`)
-  drops the pending change and advances the nonce, so re-enabling the module
-  never revives an old request or an email written before.
+  it and a new email replaces it.
+- **Module changes.** Every `setRecoveryModule` call (removal, replacement,
+  or setting the same module again) advances the account's `moduleEpoch`.
+  The module's configuration belongs to the epoch it was made in, so after a
+  change `request` refuses the account until it configures again (which
+  advances the nonce and clears any pending change), and `execute` drops a
+  change pending from before. An account enables a module only if the module
+  then reports it configured. None of this relies on the removed module's
+  hook (`onModuleRemoved`) running, so a gas limit that starves the hook
+  cannot revive an old request or an email written before; a call that
+  leaves the hook less than its budget (`REMOVAL_HOOK_GAS`) reverts.
+- **Accounts nobody controls.** An account must have a key, a configured
+  recovery module, or both: `initialize` refuses anything else, so the
+  factory cannot create an account that no key and no email could ever
+  control.
 - **A stolen PQ key wins.** Whoever holds the current key can veto every
   recovery and move the funds. Email recovery is for a lost key, not a stolen
   one.
+
+## Deployment under ERC-4337
+
+- **Staked factory.** Creating an account in a user operation's `initCode`
+  calls `EmailRecoveryModule.configure`, which writes storage keyed by the new
+  account in another contract. ERC-7562 (rule STO-022) lets bundlers accept
+  that only from a staked factory, so the factory must be staked with the
+  EntryPoint for counterfactual creation through bundlers. Creating the
+  account in its own transaction (`createAccount`) needs no stake.
+- **Known gap.** The tests use a minimal EntryPoint stub; the `initCode`
+  path has not been tested against the real EntryPoint v0.7 or a bundler's
+  validation rules.
 
 ## The email account is the likelier attack
 
@@ -65,10 +93,10 @@ DKIM keys live in DNS, which contracts cannot read. `DkimKeyRegistry`
 mirrors them:
 
 - **Governance adds or rotates** a (domain, selector) key with a timelock
-  (`governanceDelay`). Anyone activates the proposal once the delay passes.
-  A malicious governance must wait out its own delay **and** each account's
-  delay, so set `governanceDelay` at least as long as the accounts'
-  `MIN_DELAY`.
+  (`governanceDelay`, between 1 and 30 days, fixed at deployment). Anyone
+  activates the proposal once the delay passes. A malicious governance must
+  wait out its own delay **and** each account's delay; the lower bound is the
+  module's `MIN_DELAY`.
 - **Revocation is immediate** and applies to every slot and every account
   override, because a revoked key is assumed compromised. The cost: governance
   can block email recovery for a domain. The PQ key is unaffected.
@@ -76,11 +104,25 @@ mirrors them:
   governance rotation stops its recovery until it re-pins (with its PQ key).
 - **Override.** An account can use a key of its own choosing for a slot,
   independent of governance rotations (but not of revocation).
+- **Pins and overrides restrict the account to its own slots.** An account
+  that pins or overrides any slot accepts no slot it has not pinned or
+  overridden. Otherwise governance could add a new selector for the same
+  domain, with a key it controls, and every pinned account would accept it.
+  When a provider moves to a new selector, such an account pins that one
+  too.
 - **Rotation mid-timelock.** A request records the key it was proved under.
   If the key the account accepts has changed or was revoked, the request is
   dead: `execute` drops it (`KeyChangeDropped`) instead of applying it, and a
   new email under the current key replaces it at once. The account is never
   left with a request that can neither execute nor be replaced.
+- **Rotations timed against a request.** Activation is permissionless, so
+  anyone could activate a due rotation right after a request to kill it. The
+  module therefore refuses a request while a rotation of its slot (not
+  revoked, and relevant to the account: an override ignores rotations) would
+  activate before the request's timelock ends. The email stays valid; once
+  the rotation is active it can be submitted if its key is still accepted,
+  and otherwise the owner sends a new one. A rotation proposed after the
+  request is governance's own act, which `execute` handles as above.
 - **Pin or override, then revocation.** An account pinned to, or overriding
   with, a key that governance later revokes cannot recover by email until its
   PQ key changes the policy. That is the point of pinning (governance cannot

@@ -27,6 +27,10 @@ import {IRecoveryModule} from "./interfaces/IRecoveryModule.sol";
 ///
 ///      Authorities: the current key controls everything through `execute`. The recovery module may
 ///      only replace the key, and only through its own timelock, which the current key can veto.
+///      Every account has a key or a configured recovery module: `initialize` and `setRecoveryModule`
+///      refuse a module that does not report the account configured, and an account created without
+///      a key must have one. Each module change advances `moduleEpoch`, which a module uses to drop
+///      state from before the change even if its removal hook did not run.
 contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
     struct Call {
         address target;
@@ -39,6 +43,8 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
     /// @notice Bytes of a user operation's signature: public key (36) and leanSPHINCS signature (5,646).
     uint256 public constant SIGNATURE_LENGTH = 5682;
     uint256 internal constant LEAN_SIGNATURE_LENGTH = 5646;
+    /// @notice Gas given to a removed module's `onModuleRemoved` hook.
+    uint256 public constant REMOVAL_HOOK_GAS = 100_000;
 
     address public immutable entryPoint;
     /// @notice The leanSPHINCS verifier: this implementation unless another was given at deployment.
@@ -47,9 +53,11 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
     bytes32 public signerKey;
     bool internal _initialized;
     address public recoveryModule;
+    /// @inheritdoc IRecoverableAccount
+    uint64 public moduleEpoch;
 
     event SignerChanged(bytes32 indexed newKey, address indexed by);
-    event RecoveryModuleChanged(address indexed module);
+    event RecoveryModuleChanged(address indexed module, uint64 epoch);
 
     error AlreadyInitialized();
     error NotEntryPoint();
@@ -57,6 +65,9 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
     error NotSelf();
     error NotRecoveryModule();
     error ZeroKey();
+    error NoAuthority();
+    error ModuleNotConfigured();
+    error RemovalHookOutOfGas();
 
     /// @param verifier_ Zero to verify with this implementation's own `LeanSphincs` code.
     constructor(address entryPoint_, ILeanSphincsVerifier verifier_) {
@@ -66,16 +77,18 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
     }
 
     /// @notice One-time setup, called by the factory in the deploying transaction. `key` may be zero
-    ///         for an account that will enrol its first key by email; `moduleInit`, if non-empty, is
-    ///         called on `module` from this account (for example `EmailRecoveryModule.configure`).
+    ///         for an account that will enrol its first key by email, which then needs `module`.
+    ///         `moduleInit` is called on `module` from this account (for example
+    ///         `EmailRecoveryModule.configure`), after which the module must report it configured.
     function initialize(bytes32 key, address module, bytes calldata moduleInit) external {
         if (_initialized) revert AlreadyInitialized();
         _initialized = true;
+        if (key == bytes32(0) && module == address(0)) revert NoAuthority();
         if (key != bytes32(0)) _setSigner(key);
         if (module != address(0)) {
             recoveryModule = module;
-            emit RecoveryModuleChanged(module);
-            if (moduleInit.length != 0) _call(module, 0, moduleInit);
+            emit RecoveryModuleChanged(module, 0);
+            _enable(module, moduleInit);
         }
     }
 
@@ -118,18 +131,28 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
     }
 
     /// @notice Changes the recovery module (zero disables email recovery). Only the current key.
-    ///         The module being removed is told, so a pending change it holds cannot revive if it is
-    ///         enabled again; a module that reverts on the hook cannot block its removal.
+    ///         Advances `moduleEpoch`, so nothing a module held from before revives, then calls
+    ///         `moduleInit` on the new module, which must then report this account configured. The
+    ///         removed module's hook gets `REMOVAL_HOOK_GAS`; a module that reverts cannot block its
+    ///         removal, but a call left too little gas to run it reverts.
     function setRecoveryModule(address module, bytes calldata moduleInit) external {
         if (msg.sender != address(this)) revert NotSelf();
         address old = recoveryModule;
         recoveryModule = module;
-        emit RecoveryModuleChanged(module);
+        uint64 epoch = ++moduleEpoch;
+        emit RecoveryModuleChanged(module, epoch);
         if (old != address(0) && old != module) {
-            (bool ok,) = old.call(abi.encodeCall(IRecoveryModule.onModuleRemoved, ()));
-            ok;
+            bytes4 hook = IRecoveryModule.onModuleRemoved.selector;
+            bool ok;
+            // No return data is copied, so the removed module cannot make the call expensive.
+            assembly ("memory-safe") {
+                mstore(0x00, hook)
+                ok := call(REMOVAL_HOOK_GAS, old, 0, 0x00, 0x04, 0x00, 0x00)
+            }
+            // The hook may have failed only for want of gas: then at most 1/64 of its budget remains.
+            if (!ok && gasleft() <= REMOVAL_HOOK_GAS / 63) revert RemovalHookOutOfGas();
         }
-        if (module != address(0) && moduleInit.length != 0) _call(module, 0, moduleInit);
+        if (module != address(0)) _enable(module, moduleInit);
     }
 
     /// @inheritdoc IRecoverableAccount
@@ -176,6 +199,11 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
             }
         }
         return ok ? 0 : SIG_VALIDATION_FAILED;
+    }
+
+    function _enable(address module, bytes calldata moduleInit) internal {
+        if (moduleInit.length != 0) _call(module, 0, moduleInit);
+        if (!IRecoveryModule(module).isConfigured(address(this))) revert ModuleNotConfigured();
     }
 
     function _setSigner(bytes32 newKey) internal {

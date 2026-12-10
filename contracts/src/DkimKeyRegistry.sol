@@ -13,6 +13,9 @@ import {KeyStore} from "./lib/KeyStore.sol";
 ///      - Each account may pin a slot to the key it expects (a governance rotation then stops that
 ///        account's email recovery until it re-pins) or override the slot with a key of its own
 ///        choosing (governance rotations no longer affect it; revocation still does).
+///      - An account that pins or overrides any slot accepts only the slots it has a pin or override
+///        for. Every other slot is refused for it, including a selector governance adds later, so a
+///        new selector cannot bypass the pin.
 ///      Keys are identified by `keyHash = keccak256(modulus)`. A modulus is stored once, as the code
 ///      of a data contract, so a verifier can read it and split it into 187 limbs of 11 bits.
 contract DkimKeyRegistry {
@@ -39,6 +42,11 @@ contract DkimKeyRegistry {
         bool revoked;
     }
 
+    /// @notice Bounds of `governanceDelay`. The lower bound is the recovery module's shortest
+    ///         timelock, so observers have at least that long to react to a proposal.
+    uint64 public constant MIN_GOVERNANCE_DELAY = 1 days;
+    uint64 public constant MAX_GOVERNANCE_DELAY = 30 days;
+
     /// @notice Delay between a governance proposal and its activation.
     uint64 public immutable governanceDelay;
     address public governance;
@@ -47,6 +55,8 @@ contract DkimKeyRegistry {
     mapping(bytes32 slotId => Slot) internal _slots;
     mapping(bytes32 keyHash => Key) internal _keys;
     mapping(address account => mapping(bytes32 slotId => Policy)) internal _policies;
+    /// @notice Number of slots `account` pins or overrides. Nonzero: it accepts only those slots.
+    mapping(address account => uint256) public restrictedSlots;
 
     event KeyStored(bytes32 indexed keyHash, address pointer);
     event KeyProposed(
@@ -70,7 +80,8 @@ contract DkimKeyRegistry {
     error TimelockActive();
     error NoActiveKey();
     error PinMismatch();
-    error ZeroDelay();
+    error InvalidGovernanceDelay();
+    error SlotNotAllowed();
     error ZeroGovernance();
 
     modifier onlyGovernance() {
@@ -79,7 +90,9 @@ contract DkimKeyRegistry {
     }
 
     constructor(address governance_, uint64 governanceDelay_) {
-        if (governanceDelay_ == 0) revert ZeroDelay();
+        if (governanceDelay_ < MIN_GOVERNANCE_DELAY || governanceDelay_ > MAX_GOVERNANCE_DELAY) {
+            revert InvalidGovernanceDelay();
+        }
         if (governance_ == address(0)) revert ZeroGovernance();
         governance = governance_;
         governanceDelay = governanceDelay_;
@@ -185,8 +198,13 @@ contract DkimKeyRegistry {
     // ---------------------------------------------------------------- per-account policy
 
     /// @notice Sets how the calling account resolves `slotId`. `keyHash` must be zero for
-    ///         `Mode.Registry` and a stored, unrevoked key otherwise.
+    ///         `Mode.Registry` and a stored, unrevoked key otherwise. While the account pins or
+    ///         overrides any slot, it accepts no slot without a pin or override.
     function setPolicy(bytes32 slotId, Mode mode, bytes32 keyHash) external {
+        bool was = _policies[msg.sender][slotId].mode != Mode.Registry;
+        bool restricted = mode != Mode.Registry;
+        if (restricted && !was) ++restrictedSlots[msg.sender];
+        else if (was && !restricted) --restrictedSlots[msg.sender];
         if (mode == Mode.Registry) {
             if (keyHash != bytes32(0)) revert UnknownKey();
             delete _policies[msg.sender][slotId];
@@ -204,22 +222,53 @@ contract DkimKeyRegistry {
     }
 
     /// @notice The key `account` accepts for `slotId` now, and the data contract holding it.
-    ///         Reverts if there is none, it is revoked, or a pin no longer matches.
+    ///         Reverts if there is none, it is revoked, a pin no longer matches, or the account
+    ///         restricts itself to other slots.
     function resolve(address account, bytes32 slotId) public view returns (bytes32 keyHash, address pointer) {
+        (keyHash, pointer,) = _resolve(account, slotId);
+    }
+
+    /// @notice `resolve`, and the time from which a pending governance proposal for the slot could
+    ///         change the result (`type(uint64).max` if none can; a revoked proposal never activates).
+    ///         Revocation can change the result at any time.
+    function resolveStable(address account, bytes32 slotId)
+        external
+        view
+        returns (bytes32 keyHash, address pointer, uint64 stableUntil)
+    {
+        Mode mode;
+        (keyHash, pointer, mode) = _resolve(account, slotId);
+        stableUntil = type(uint64).max;
+        if (mode != Mode.Override) {
+            Slot storage s = _slots[slotId];
+            bytes32 pending = s.pendingKey;
+            if (pending != bytes32(0) && pending != keyHash && !_keys[pending].revoked) {
+                stableUntil = s.activatesAt;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- internal
+
+    function _resolve(address account, bytes32 slotId)
+        private
+        view
+        returns (bytes32 keyHash, address pointer, Mode mode)
+    {
         Policy memory p = _policies[account][slotId];
-        if (p.mode == Mode.Override) {
+        mode = p.mode;
+        if (mode == Mode.Override) {
             keyHash = p.keyHash;
         } else {
+            if (mode == Mode.Registry && restrictedSlots[account] != 0) revert SlotNotAllowed();
             keyHash = _slots[slotId].activeKey;
             if (keyHash == bytes32(0)) revert NoActiveKey();
-            if (p.mode == Mode.Pinned && keyHash != p.keyHash) revert PinMismatch();
+            if (mode == Mode.Pinned && keyHash != p.keyHash) revert PinMismatch();
         }
         Key memory k = _keys[keyHash];
         if (k.revoked) revert KeyIsRevoked();
         pointer = k.pointer;
     }
-
-    // ---------------------------------------------------------------- internal
 
     function _checkModulus(bytes calldata modulus) private pure {
         if (modulus.length < KeyStore.MODULUS_BYTES) revert KeyTooShort();

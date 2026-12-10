@@ -93,7 +93,8 @@ check with the last four message bytes as a parameter.
 ## Flows
 
 **Create.** `factory.createAccount(key, module, configure(commitment, delay), salt)`.
-`key` may be zero for an account that will enrol by email. The commitment is
+`key` may be zero for an account that will enrol by email; the account then
+needs a configured module, and the factory refuses an account with neither. The commitment is
 `EmailCommit(salt, address)` (SHA-256 with a 32-byte secret salt); only the
 hash is ever on chain. The SDK computes it (`randomSalt`, `emailCommitment`).
 
@@ -107,16 +108,21 @@ hash is ever on chain. The SDK computes it (`randomSalt`, `emailCommitment`).
    the account accepts for (d, s), rebuilds the command from chain state
    (`block.chainid`, the account's nonce, its own address), checks the proof,
    spends the nullifier, advances the nonce and records the pending change.
+   It refuses the request if the account's configuration is from an earlier
+   module epoch, or if a registry rotation of the slot would activate before
+   the timelock ends.
    The timelock is the account's `delay` for a recovery, and the fixed
    `ENROL_DELAY` for an enrolment (no key, hence no veto).
 4. After the timelock, and within `EXECUTION_WINDOW`, anyone calls
    `module.execute(account)`. It re-resolves the DKIM key; if the key changed
-   or was revoked, or the window passed, it drops the request. Otherwise it
-   sets the new key.
+   or was revoked, the account changed its module, or the window passed, it
+   drops the request. Otherwise it sets the new key.
 
 **Liveness.** A request that can no longer execute never blocks the account:
-`execute` drops it, and `request` replaces it. Removing the module drops the
-pending change too (`onModuleRemoved`). `test/invariant` checks that an
+`execute` drops it, and `request` replaces it. Every module change on the
+account advances its `moduleEpoch`, which makes the module's configuration and
+any pending change stale; re-enabling requires configuring again.
+`test/invariant` checks that an
 account with email recovery enabled can always be recovered by a fresh email
 once governance serves the slot an unrevoked key.
 

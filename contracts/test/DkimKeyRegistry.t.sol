@@ -17,11 +17,17 @@ contract KeyStoreHarness {
 }
 
 contract DkimKeyRegistryTest is Base {
-    function test_ConstructorRejectsZeroGovernanceAndDelay() public {
+    function test_ConstructorRejectsZeroGovernanceAndBadDelay() public {
         vm.expectRevert(DkimKeyRegistry.ZeroGovernance.selector);
         new DkimKeyRegistry(address(0), GOV_DELAY);
-        vm.expectRevert(DkimKeyRegistry.ZeroDelay.selector);
+        vm.expectRevert(DkimKeyRegistry.InvalidGovernanceDelay.selector);
         new DkimKeyRegistry(address(this), 0);
+        vm.expectRevert(DkimKeyRegistry.InvalidGovernanceDelay.selector);
+        new DkimKeyRegistry(address(this), 1 days - 1);
+        vm.expectRevert(DkimKeyRegistry.InvalidGovernanceDelay.selector);
+        new DkimKeyRegistry(address(this), 30 days + 1);
+        new DkimKeyRegistry(address(this), 1 days);
+        new DkimKeyRegistry(address(this), 30 days);
     }
 
     function test_KeyStoreWriteRequiresExactLength() public {
@@ -151,7 +157,7 @@ contract DkimKeyRegistryTest is Base {
 
         registry.revokeKey(k);
         vm.expectRevert(DkimKeyRegistry.KeyIsRevoked.selector);
-        registry.resolve(ACCOUNT, slotId);
+        registry.resolve(address(0xB0B), slotId);
         vm.expectRevert(DkimKeyRegistry.KeyIsRevoked.selector);
         registry.resolve(ACCOUNT, keccak256("other-slot"));
 

@@ -87,9 +87,9 @@ table in [docs/gas.md](docs/gas.md).
 
 | operation | measured | projected |
 |---|---:|---:|
-| email `request` (enrol or recover), mock DKIM verifier | 322k | ≈ 9.8M with the real DKIM verifier |
-| `execute` after the timelock | 122k | |
-| account signature check, real leanSPHINCS signature: execution / charged | 95.6k / 250k | |
+| email `request` (enrol or recover), mock DKIM verifier | 332k | ≈ 9.8M with the real DKIM verifier |
+| `execute` after the timelock | 140k | |
+| account signature check, real leanSPHINCS signature: execution / charged | 95.7k / 250k | |
 | user operation, 1-wei transfer, real 5,682-byte signature: charged (execution) | 255k (129k) | |
 | registry `proposeKey` (new modulus) | 201k | |
 

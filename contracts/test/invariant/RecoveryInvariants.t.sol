@@ -171,8 +171,12 @@ contract RecoveryHandler is RecoveryWorld {
 
     function toggleModule() external {
         if (!_ownerCanSign()) return;
-        address next = account.recoveryModule() == address(0) ? address(module) : address(0);
-        try this.ownerCallExternal(abi.encodeCall(HashSigAccount.setRecoveryModule, (next, ""))) {} catch {}
+        // Re-enabling requires configuring again; removing takes no init.
+        bool enable = account.recoveryModule() == address(0);
+        bytes memory init =
+            enable ? abi.encodeCall(EmailRecoveryModule.configure, (COMMITMENT, RECOVERY_DELAY)) : bytes("");
+        address next = enable ? address(module) : address(0);
+        try this.ownerCallExternal(abi.encodeCall(HashSigAccount.setRecoveryModule, (next, init))) {} catch {}
     }
 
     function ownerCallExternal(bytes memory data) external {
@@ -252,6 +256,8 @@ contract RecoveryInvariantsTest is RecoveryWorld {
 
         // Let any earlier request run out, then recover with a fresh email.
         vm.warp(vm.getBlockTimestamp() + 120 days);
+        // A due rotation blocks requests until someone (anyone) activates it.
+        try registry.activateKey(slotId) {} catch {}
         try module.execute(address(account)) {} catch {}
         sendEmail(FRESH_KEY);
         vm.warp(vm.getBlockTimestamp() + module.configOf(address(account)).delay);

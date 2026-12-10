@@ -28,5 +28,7 @@ interface IAccount {
 interface IRecoverableAccount {
     function signerKey() external view returns (bytes32);
     function recoveryModule() external view returns (address);
+    /// @notice Advances on every change of `recoveryModule`, including re-setting the same module.
+    function moduleEpoch() external view returns (uint64);
     function setSignerFromModule(bytes32 newKey) external;
 }

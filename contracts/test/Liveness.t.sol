@@ -3,6 +3,8 @@ pragma solidity ^0.8.30;
 
 import {EmailRecoveryModule} from "../src/EmailRecoveryModule.sol";
 import {HashSigAccount} from "../src/HashSigAccount.sol";
+import {PackedUserOperation} from "../src/interfaces/IAccount.sol";
+import {MockEntryPoint} from "./mocks/MockEntryPoint.sol";
 import {Base} from "./Base.t.sol";
 
 /// @notice An account whose key is lost must stay recoverable by a valid email, whatever happened
@@ -81,7 +83,8 @@ contract LivenessTest is Base {
         assertEq(account.signerKey(), KEY1);
     }
 
-    /// Removing the module also invalidates emails written before, via the nonce.
+    /// Removing the module also invalidates emails written before, via the nonce. Re-enabling it
+    /// requires configuring again.
     function test_RemovingModuleAdvancesNonce() public {
         bytes32 key0 = pqKey("pq-key-0");
         HashSigAccount account = newAccount(key0, "nonce");
@@ -94,13 +97,35 @@ contract LivenessTest is Base {
             abi.encodeCall(HashSigAccount.setRecoveryModule, (address(0), ""))
         );
         assertEq(module.configOf(address(account)).nonce, nonce + 1);
-        exec(
+        PackedUserOperation memory reenable = signedOp(
             account,
             key0,
-            address(account),
-            abi.encodeCall(HashSigAccount.setRecoveryModule, (address(module), ""))
+            abi.encodeCall(
+                HashSigAccount.execute,
+                (address(account), 0, abi.encodeCall(HashSigAccount.setRecoveryModule, (address(module), "")))
+            )
         );
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                MockEntryPoint.ExecutionFailed.selector,
+                abi.encodeWithSelector(HashSigAccount.ModuleNotConfigured.selector)
+            )
+        );
+        entryPoint.handleOp(reenable);
+        _reenable(account, key0);
         submitReverts(old, bytes4(keccak256("InvalidProof()")));
+    }
+
+    function _reenable(HashSigAccount account, bytes32 key) internal {
+        exec(
+            account,
+            key,
+            address(account),
+            abi.encodeCall(
+                HashSigAccount.setRecoveryModule,
+                (address(module), abi.encodeCall(EmailRecoveryModule.configure, (commitment, RECOVERY_DELAY)))
+            )
+        );
     }
 
     /// A module that reverts in the removal hook cannot block its removal.
@@ -135,19 +160,19 @@ contract LivenessTest is Base {
             abi.encodeCall(HashSigAccount.setRecoveryModule, (address(0), ""))
         );
         vm.warp(vm.getBlockTimestamp() + 30 days);
-        exec(
-            account,
-            key0,
-            address(account),
-            abi.encodeCall(HashSigAccount.setRecoveryModule, (address(module), ""))
-        );
+        _reenable(account, key0);
         vm.expectRevert(EmailRecoveryModule.NoPendingRequest.selector);
         module.execute(address(account));
         assertEq(account.signerKey(), key0);
     }
 }
 
+/// @dev Reports every account configured and reverts in its removal hook.
 contract RevertingModule {
+    function isConfigured(address) external pure returns (bool) {
+        return true;
+    }
+
     fallback() external {
         revert("no");
     }

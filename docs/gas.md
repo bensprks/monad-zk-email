@@ -27,30 +27,30 @@ cold account access).
 
 | operation | calldata bytes | charged gas | calldata floor | execution gas | verifier call |
 |---|---:|---:|---:|---:|---:|
-| deploy DkimKeyRegistry |  | 1,050,645 |  |  |  |
+| deploy DkimKeyRegistry |  | 1,206,913 |  |  |  |
 | deploy MockDkimVerifier (test only) |  | 277,314 |  |  |  |
 | deploy MockEntryPoint (test only) |  | 412,986 |  |  |  |
-| deploy EmailRecoveryModule |  | 1,793,840 |  |  |  |
+| deploy EmailRecoveryModule |  | 2,033,036 |  |  |  |
 | deploy LeanSphincs (standalone verifier) |  | 1,814,698 |  |  |  |
-| deploy HashSigAccount implementation (verifier inherited) |  | 2,488,618 |  |  |  |
+| deploy HashSigAccount implementation (verifier inherited) |  | 2,634,273 |  |  |  |
 | deploy HashSigAccountFactory |  | 344,842 |  |  |  |
-| account: leanSPHINCS check, real signature (inherited verifier, python_key0_0) | 5,828 | 249,980 | 249,980 | 95,611 | 85,891 |
-| account: leanSPHINCS check, real signature (inherited verifier, python_key0_1) | 5,828 | 249,980 | 249,980 | 95,649 | 85,929 |
-| account: leanSPHINCS check, real signature (standalone verifier, python_key0_0) | 5,828 | 249,980 | 249,980 | 105,295 | 95,575 |
-| account: leanSPHINCS check, real signature (standalone verifier, python_key0_1) | 5,828 | 249,980 | 249,980 | 105,333 | 95,613 |
+| account: leanSPHINCS check, real signature (inherited verifier, python_key0_0) | 5,828 | 249,980 | 249,980 | 95,677 | 85,935 |
+| account: leanSPHINCS check, real signature (inherited verifier, python_key0_1) | 5,828 | 249,980 | 249,980 | 95,715 | 85,973 |
+| account: leanSPHINCS check, real signature (standalone verifier, python_key0_0) | 5,828 | 249,980 | 249,980 | 105,317 | 95,575 |
+| account: leanSPHINCS check, real signature (standalone verifier, python_key0_1) | 5,828 | 249,980 | 249,980 | 105,355 | 95,613 |
 | LeanSphincs.verify alone (standalone, reference) | 5,860 | 250,300 | 250,300 | 85,475 |  |
-| registry: proposeKey (stores a new 2048-bit modulus) | 516 | 201,489 | 34,560 |  |  |
-| registry: activateKey (after timelock) | 36 | 60,753 | 22,440 |  |  |
-| registry: storeKey (account-chosen modulus) | 324 | 140,381 | 32,070 |  |  |
-| registry: setPolicy (pin) | 100 | 78,349 | 24,040 |  |  |
-| factory: createAccount (clone + initialize + configure) | 260 | 189,888 | 25,550 |  |  |
-| module: request (enrol; mock DKIM verifier) | 452 | 321,516 | 29,900 |  |  |
-| module: execute (after timelock) | 36 | 122,460 | 22,050 |  |  |
-| account: handleOp 1-wei transfer (real leanSPHINCS signature) | 6,308 | 255,349 | 255,350 | 129,363 | 85,689 |
-| account: handleOp 1-wei transfer again (real leanSPHINCS signature) | 6,308 | 255,349 | 255,350 | 129,363 | 85,689 |
-| module: request (recover; mock DKIM verifier) | 452 | 321,644 | 29,930 |  |  |
-| account: veto via handleOp (real leanSPHINCS signature) | 6,340 | 263,164 | 256,060 | 146,462 | 85,854 |
-| registry: revokeKey | 36 | 42,179 | 22,410 |  |  |
+| registry: proposeKey (stores a new 2048-bit modulus) | 516 | 201,511 | 34,560 |  |  |
+| registry: activateKey (after timelock) | 36 | 60,775 | 22,440 |  |  |
+| registry: storeKey (account-chosen modulus) | 324 | 140,469 | 32,070 |  |  |
+| registry: setPolicy (pin) | 100 | 106,808 | 24,040 |  |  |
+| factory: createAccount (clone + initialize + configure) | 260 | 192,919 | 25,550 |  |  |
+| module: request (enrol; mock DKIM verifier) | 452 | 331,612 | 29,900 |  |  |
+| module: execute (after timelock) | 36 | 140,452 | 22,050 |  |  |
+| account: handleOp 1-wei transfer (real leanSPHINCS signature) | 6,308 | 255,349 | 255,350 | 129,429 | 85,733 |
+| account: handleOp 1-wei transfer again (real leanSPHINCS signature) | 6,308 | 255,349 | 255,350 | 129,429 | 85,733 |
+| module: request (recover; mock DKIM verifier) | 452 | 331,740 | 29,930 |  |  |
+| account: veto via handleOp (real leanSPHINCS signature) | 6,340 | 263,252 | 256,060 | 146,550 | 85,898 |
+| registry: revokeKey | 36 | 42,201 | 22,410 |  |  |
 
 ### Reading the table
 
@@ -59,19 +59,19 @@ cold account access).
 - **The calldata floor usually sets the charge.** A transaction carrying a
   leanSPHINCS signature is charged its EIP-7623 calldata floor on this node
   whenever execution plus standard calldata cost is lower: 249,980 for the
-  check alone and 255,349 for a 1-wei transfer (execution 129,363). The veto
-  executes more (146,462) and rises above the floor to 263,164. Whether
+  check alone and 255,349 for a 1-wei transfer (execution 129,429). The veto
+  executes more (146,550) and rises above the floor to 263,252. Whether
   Monad mainnet applies the EIP-7623 floor as `anvil --network monad` does
   is not checked here.
-- **The account's check** (`validateUserOp`'s signature path) takes 95.6k
+- **The account's check** (`validateUserOp`'s signature path) takes 95.7k
   execution gas with the inherited verifier, of which 85.9k is the
   `STATICCALL` to `verify` (upstream reports 82,952 for `verify` itself,
-  warm). Inside a user operation the call measured 85,689.
+  warm). Inside a user operation the call measured 85,733.
 - **Inherited vs standalone verifier.** With a separately deployed
   `LeanSphincs`, the call costs 95.6k instead of 85.9k: about 9.7k more, the
   cold account access. A user operation has already loaded the account's
   implementation, so the inherited verifier is the default. Deploying the
-  implementation costs 2.49M with the verifier inherited, against 1.81M for a
+  implementation costs 2.63M with the verifier inherited, against 1.81M for a
   standalone `LeanSphincs`; both are one-time.
 - **Stateless.** Repeated user operations cost the same; there is no
   one-time-leaf state to write.
@@ -123,13 +123,14 @@ repository. Adding the two measurements gives a projection:
 
 | operation | measured part (mock DKIM verifier) | projected total |
 |---|---:|---:|
-| email `request` (enrol or recover) | 322k | ≈ 9.8M |
+| email `request` (enrol or recover) | 332k | ≈ 9.8M |
 
 The total adds the verifier's measured 9.5M (`lb7 q22 qp24`) to the
 measured module path, so it counts the transaction base cost twice; it is an
 upper estimate.
 
-`request` excluding the verifier: resolving the key (registry call, cold
+`request` excluding the verifier: checking the account's module and module
+epoch, resolving the key and any due rotation (registry call, cold
 `EXTCODECOPY` of the modulus), splitting it into 187 limbs, building and
 hashing the Subject command, writing 279 public inputs straight into the
 verifier's calldata, and three new storage slots for the pending change plus

@@ -42,7 +42,7 @@ CONTRACTS = ROOT / "contracts"
 DEV_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
 DEV_ADDR = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
 
-GOV_DELAY = 3600
+GOV_DELAY = 86400
 RECOVERY_DELAY = 86400
 DOMAIN, SELECTOR = "example.com", "s2026"
 # A public test seed for the account's leanSPHINCS key.

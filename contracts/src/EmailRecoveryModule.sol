@@ -4,6 +4,7 @@ pragma solidity ^0.8.30;
 import {DkimKeyRegistry} from "./DkimKeyRegistry.sol";
 import {IDkimEmailVerifier} from "./interfaces/IDkimEmailVerifier.sol";
 import {IRecoverableAccount} from "./interfaces/IAccount.sol";
+import {IRecoveryModule} from "./interfaces/IRecoveryModule.sol";
 import {IStarkVerifier} from "monad-pq-zk/interfaces/IStarkVerifier.sol";
 import {DkimNames} from "./lib/DkimNames.sol";
 import {DkimPublicInputs} from "./lib/DkimPublicInputs.sol";
@@ -18,10 +19,25 @@ import {KeyStore} from "./lib/KeyStore.sol";
 ///      only as strong as DKIM; its request waits the fixed `ENROL_DELAY` instead, which gives
 ///      registry governance and observers a window to revoke a compromised DKIM key.
 ///
+///      Enrolment is decided by the account's own report: an account whose `signerKey()` is zero gets
+///      `ENROL_DELAY`, as it has no key that could veto. An account implementation that reported zero
+///      while holding a key would only shorten its own timelock; `HashSigAccount` never returns to a
+///      zero key once it has one.
+///
+///      Module changes: a configuration belongs to the account's module epoch at `configure` time.
+///      Any later module change on the account (removal, replacement or re-enabling, which advance
+///      the epoch) makes the configuration stale: `request` refuses it until the account configures
+///      again (which advances the nonce), and a change pending from before is dropped by `execute`.
+///      This holds even if the account's removal hook (`onModuleRemoved`) never ran.
+///
 ///      Liveness: a pending change that can no longer execute (its DKIM key was rotated away,
-///      unpinned or revoked, or its execution window passed) never blocks the account. `execute`
-///      drops it, and `request` replaces it. A pending change is also dropped when the account
-///      removes this module, so re-enabling the module never revives it.
+///      unpinned or revoked, the account changed its module, or its execution window passed) never
+///      blocks the account. `execute` drops it, and `request` replaces it.
+///
+///      Key rotations: a request is refused while a registry rotation of its slot would activate
+///      before the request's timelock ends, so nobody can time the (permissionless) activation to
+///      kill it. The email stays valid; it can be submitted once the rotation is active, if its key
+///      is still the one the account accepts.
 ///
 ///      Flow: the owner sends an email whose Subject is `DkimPublicInputs.command(...)`; anyone
 ///      submits the proof with `request`; after the delay anyone calls `execute`.
@@ -29,11 +45,13 @@ import {KeyStore} from "./lib/KeyStore.sol";
 ///      Replay protection: the command binds chain id, account, module and the account's nonce,
 ///      which every request and configuration change advances; the proof's nullifier, derived from
 ///      the signed-header digest, can be used once across all accounts.
-contract EmailRecoveryModule {
+contract EmailRecoveryModule is IRecoveryModule {
     struct Config {
         bytes32 emailCommitment;
         uint64 delay;
         uint64 nonce;
+        /// The account's `moduleEpoch()` when it configured; a different epoch means stale.
+        uint64 epoch;
     }
 
     /// @dev Three storage slots. `keyPointer` identifies the DKIM key: the registry stores each
@@ -48,7 +66,8 @@ contract EmailRecoveryModule {
 
     enum DropReason {
         DkimKeyChanged,
-        Expired
+        Expired,
+        ModuleChanged
     }
 
     struct Request {
@@ -74,7 +93,9 @@ contract EmailRecoveryModule {
     mapping(address account => Pending) internal _pending;
     mapping(bytes32 nullifier => bool) public nullifierUsed;
 
-    event Configured(address indexed account, bytes32 emailCommitment, uint64 delay, uint64 nonce);
+    event Configured(
+        address indexed account, bytes32 emailCommitment, uint64 delay, uint64 nonce, uint64 epoch
+    );
     event KeyChangeRequested(
         address indexed account,
         bytes32 newKey,
@@ -98,6 +119,7 @@ contract EmailRecoveryModule {
     error Expired();
     error NullifierUsed();
     error ZeroKey();
+    error KeyRotationPending();
 
     constructor(IDkimEmailVerifier verifier_, DkimKeyRegistry registry_) {
         if (verifier_.publicInputLayout() != DkimPublicInputs.LAYOUT_ID) revert LayoutMismatch();
@@ -107,18 +129,28 @@ contract EmailRecoveryModule {
 
     // ---------------------------------------------------------------- account-side
 
-    /// @notice Sets the caller's email commitment and timelock. Cancels any pending request and
-    ///         advances the nonce, so emails written for the old configuration stop working.
+    /// @notice Sets the caller's email commitment and timelock for its current module epoch.
+    ///         Cancels any pending request and advances the nonce, so emails written for the old
+    ///         configuration stop working. The caller must be an `IRecoverableAccount`.
     function configure(bytes32 emailCommitment, uint64 delay) external {
         if (delay < MIN_DELAY || delay > MAX_DELAY) revert InvalidDelay();
         // Zero marks an unconfigured account; a SHA-256 output is zero with negligible probability.
         if (emailCommitment == bytes32(0)) revert ZeroCommitment();
+        uint64 epoch = IRecoverableAccount(msg.sender).moduleEpoch();
         Config storage c = _configs[msg.sender];
         c.emailCommitment = emailCommitment;
         c.delay = delay;
+        c.epoch = epoch;
         uint64 nonce = ++c.nonce;
         delete _pending[msg.sender];
-        emit Configured(msg.sender, emailCommitment, delay, nonce);
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit Configured(msg.sender, emailCommitment, delay, nonce, epoch);
+    }
+
+    /// @inheritdoc IRecoveryModule
+    function isConfigured(address account) external view returns (bool) {
+        Config storage c = _configs[account];
+        return c.emailCommitment != bytes32(0) && c.epoch == IRecoverableAccount(account).moduleEpoch();
     }
 
     /// @notice Cancels the caller's pending key change. Called by the account, i.e. its current key.
@@ -129,9 +161,9 @@ contract EmailRecoveryModule {
         emit KeyChangeVetoed(msg.sender, p.newKey);
     }
 
-    /// @notice Called by an account that removes or replaces this module. Drops its pending change
-    ///         and advances its nonce, so neither the change nor emails already written survive a
-    ///         later re-enable.
+    /// @inheritdoc IRecoveryModule
+    /// @dev Tidies up eagerly; safety does not depend on it, since the account's module epoch also
+    ///      advanced (see the contract notes).
     function onModuleRemoved() external {
         Pending memory p = _pending[msg.sender];
         if (p.executeAfter != 0) {
@@ -151,6 +183,7 @@ contract EmailRecoveryModule {
         bytes32 commitment = c.emailCommitment;
         if (commitment == bytes32(0)) revert NotConfigured();
         if (IRecoverableAccount(r.account).recoveryModule() != address(this)) revert ModuleNotEnabled();
+        if (IRecoverableAccount(r.account).moduleEpoch() != c.epoch) revert NotConfigured();
         Pending storage existing = _pending[r.account];
         if (existing.executeAfter != 0 && _live(r.account, existing)) revert RequestPending();
         if (r.newKey == bytes32(0)) revert ZeroKey();
@@ -158,7 +191,7 @@ contract EmailRecoveryModule {
         if (nullifierUsed[r.nullifier]) revert NullifierUsed();
 
         bytes32 slotId = DkimNames.slotId(r.domain, r.selector);
-        (bytes32 keyHash, address pointer) = registry.resolve(r.account, slotId);
+        (bytes32 keyHash, address pointer, uint64 stableUntil) = registry.resolveStable(r.account, slotId);
 
         uint64 nonce = c.nonce;
         _verify(r, commitment, nonce, pointer, proof);
@@ -168,6 +201,7 @@ contract EmailRecoveryModule {
         bool enrol = IRecoverableAccount(r.account).signerKey() == bytes32(0);
         // forge-lint: disable-next-line(unsafe-typecast)
         uint40 executeAfter = uint40(block.timestamp + (enrol ? ENROL_DELAY : c.delay));
+        if (stableUntil <= executeAfter) revert KeyRotationPending();
         uint40 expiresAt = executeAfter + EXECUTION_WINDOW;
         _pending[r.account] = Pending(r.newKey, slotId, pointer, executeAfter, expiresAt);
         // Every external call above is a STATICCALL (view functions), so nothing can re-enter.
@@ -186,6 +220,10 @@ contract EmailRecoveryModule {
         delete _pending[account];
         if (block.timestamp > p.expiresAt) {
             emit KeyChangeDropped(account, p.newKey, DropReason.Expired);
+            return;
+        }
+        if (!_moduleCurrent(account)) {
+            emit KeyChangeDropped(account, p.newKey, DropReason.ModuleChanged);
             return;
         }
         if (!_keyAccepted(account, p.slotId, p.keyPointer)) {
@@ -275,6 +313,12 @@ contract EmailRecoveryModule {
     function _live(address account, Pending storage p) internal view returns (bool) {
         if (block.timestamp > p.expiresAt) return false;
         return _keyAccepted(account, p.slotId, p.keyPointer);
+    }
+
+    /// @dev Whether `account` still has this module enabled in the epoch it configured.
+    function _moduleCurrent(address account) internal view returns (bool) {
+        IRecoverableAccount a = IRecoverableAccount(account);
+        return a.recoveryModule() == address(this) && a.moduleEpoch() == _configs[account].epoch;
     }
 
     function _keyAccepted(address account, bytes32 slotId, address keyPointer) internal view returns (bool) {
