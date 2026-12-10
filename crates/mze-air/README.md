@@ -8,8 +8,8 @@ The AIR runs on `monad-pq-zk`'s prover (Plonky3 uni-STARK, KoalaBear, Keccak-256
 |---|---|
 | Statement | Strict DKIM header parse, SHA-256 of the headers, of the Subject value, of the commitment preimage and of the nullifier preimage, RSA-2048 PKCS#1 v1.5 (`e = 65537`) |
 | Circuit | `DkimAir`, 222 columns + 7 extension aux columns × 2^14 rows, 517 constraints of degree ≤ 4, 8 quotient chunks (`src/`) |
-| Verifier | `DkimEmail100Verifier`, 85,706 B runtime, 100-bit proven soundness; constraints run as a `ConstraintProgram` |
-| Measured on local Monad | 117.7 KB proofs, 8.58M charged gas |
+| Verifier | `DkimEmail100Verifier`, 86,999 B runtime, 100-bit proven soundness; constraints run as a `ConstraintProgram` |
+| Measured on local Monad | 118.1 KB proofs, 8.62M charged gas |
 
 ## Verify
 
@@ -58,7 +58,7 @@ The unit tests in `src/tests.rs` check the AIR against `mze-dkim` (`mze_dkim_wit
 
 **No wraparound.** With every limb of `a, b, q, r, N` in `[0, 2^11)`, coefficient `k` of `e = a·b − q·N − r` satisfies `|e_k| ≤ 187·2047² + 2047 = 783,571,130`. The honest carries are `c_{k−1} = −Σ_{j<k} e_j·2^{−11(k−j)}` (since `e(2^11) = 0`), so `|c_k| < 783,571,130 / 2047 < 382,800 < 2^19`; the AIR range-checks `c_k + 2^19` to 20 bits. Coefficient-wise the identity is `e_k = c_{k−1} − 2^11·c_k (mod p)`, and `|e_k − c_{k−1} + 2^11·c_k| ≤ 783,571,130 + 2^19 + 2^11·2^19 = 1,857,837,242 < p = 2,130,706,433`, so it holds over the integers, and at `X = 2^11` it gives `a·b = q·N + r` exactly. Intermediate results need not be reduced below `N`: each step is an integer identity, and the last result is pinned to the encoded message.
 
-**Challenge phase.** `γ` and `β` are drawn after the main trace commitment. `soundness.rs` reads the degrees off the emitted constraints: recurrences multiply an aux cell by at most `γ^32` and add terms of degree at most 261, so on `2^14` rows every aux cell has degree at most `261 + 32·2^14`; a check multiplies at most three aux cells; and the LogUp identity has two fractions per row. For a fixed main trace that breaks the statement, one failing identity is fixed before `γ` is drawn, so the error is at most `(3·(261 + 32·2^14) + 4·2^14) / |EF|`, which is 133.36 bits. `stark_gen::proven_bits` charges it over the list-decoding list of main traces.
+**Challenge phase.** `γ` and `β` are drawn after the main trace commitment. `soundness.rs` reads the degrees off the emitted constraints: recurrences multiply an aux cell by at most `γ^32` and add terms of degree at most 261, so on `2^14` rows every aux cell has degree at most `261 + 32·2^14`; a check multiplies at most three aux cells; and the LogUp identity has two fractions per row. For a fixed main trace that breaks the statement, one failing identity is fixed before `γ` is drawn, so the error is at most `(3·(261 + 32·2^14) + 4·2^14) / |EF|`, which is 133.36 bits. `stark_gen::proven_bits` charges it over the list-decoding list of main traces (`L·ε`): proven bits are, per regime, the smaller of the STARK's and `133.36 − log2 L`. That leaves the 100-bit profiles at 100 and caps the former 128-bit profiles at 126 (`lb7`) and 127 (`lb6`).
 
 ## Trace
 
@@ -66,19 +66,19 @@ Blocks of 256 rows run `S+ H+ KS KQ^16 KM C^3 N^2 P+` (Subject SHA-256, header S
 
 ## Measurements
 
-All figures are measured on `monad-pq-zk` tag `dkim-pin-7b1f260` (see the root `Cargo.toml`). Gas is the largest charged gas over 3 independent proofs, on `anvil --network monad` with gas limit = estimate, the verifier compiled with this repository's `contracts/foundry.toml` (solc 0.8.39, via IR, 10,000 optimizer runs); `scripts/gas_bench.py` measures the production row. Native times are whole `mze-prove --proofs 1` runs (trace, proof, Rust verification, verifier and fixture export) on an Apple M3 Max, median of 3, built with `--features parallel` and run with `RAYON_NUM_THREADS=16` or `1`. Peak RSS is the largest of the six runs. Grinding is the cheapest split that reaches the target with `p3-security`'s proven (Johnson) bound for that query count.
+All figures are measured on `monad-pq-zk` tag `dkim-pin-5c2afc6` (see the root `Cargo.toml`). Gas is the largest charged gas over 3 independent proofs, on `anvil --network monad` with gas limit = estimate, the verifier compiled with this repository's `contracts/foundry.toml` (solc 0.8.39, via IR, 10,000 optimizer runs); `scripts/gas_bench.py` measures the production row. Native times are whole `mze-prove --proofs 1` runs (trace, proof, Rust verification, verifier and fixture export) on an Apple M3 Max, median of 3, built with `--features parallel` and run with `RAYON_NUM_THREADS=16` or `1`. Peak RSS is the largest of the six runs. Grinding is the cheapest split that reaches the target with `p3-security`'s proven (Johnson) bound for that query count.
 
 | Profile | FRI (log blowup, queries; grinding batch/commit/OOD/query) | Proof | Charged gas | 16 threads | 1 thread | Peak RSS |
 |---|---|---:|---:|---:|---:|---:|
-| 100-bit, gas-cheapest (production) | 7, 22; 0/0/0/24 | 117.7 KB | 8.58M | 1.56 s | 10.6 s | 0.33 GiB |
-| 100-bit | 6, 26; 0/0/0/23 | 128.8 KB | 9.17M | 0.93 s | 6.5 s | 0.34 GiB |
-| 100-bit, fastest | 3, 52; 0/0/0/23 | 200.8 KB | 12.94M | 0.49 s | 3.7 s | 0.28 GiB |
-| 128-bit, gas-cheapest | 7, 30; 25/18/0/25 | 152.8 KB | 10.06M | 2.80 s | 22.8 s | 0.34 GiB |
-| 128-bit | 6, 38; 19/13/0/20 | 180.1 KB | 11.36M | 0.92 s | 6.4 s | 0.34 GiB |
+| 100-bit, gas-cheapest (production) | 7, 22; 0/0/0/24 | 118.1 KB | 8.62M | 2.29 s | 17.9 s | 0.33 GiB |
+| 100-bit | 6, 26; 0/0/0/23 | 130.4 KB | 9.24M | 1.05 s | 7.7 s | 0.33 GiB |
+| 100-bit, fastest | 3, 52; 0/0/0/23 | 200.6 KB | 12.97M | 0.44 s | 3.3 s | 0.28 GiB |
+| 126-bit (was 128), gas-cheapest | 7, 30; 25/18/0/25 | 153.2 KB | 10.10M | 2.59 s | 21.0 s | 0.34 GiB |
+| 127-bit (was 128) | 6, 38; 19/13/0/20 | 179.4 KB | 11.36M | 0.94 s | 6.6 s | 0.34 GiB |
 
-Arity 8 and a final polynomial of 8 throughout; the runtime is 85,706 B for every profile. The production profile's soundness terms (proven bits, `p3-security`): FRI low-degree test 100.37, batching 100.39, DEEP-ALI 127.66, AIR 136.82, Merkle collision 128; without grinding the first four are 76.98, 84.50, 122.36 and 131.52. The challenge phase adds about 129 bits (below).
+Arity 8 and a final polynomial of 8 throughout; the runtime is 86,999 B for every profile. Single-thread times are dominated by query-pow grinding, whose length depends on the proof bytes. The production profile's soundness terms (proven bits, `p3-security`, derived on the previous pin with one constraint fewer): FRI low-degree test 100.37, batching 100.39, DEEP-ALI 127.66, AIR 136.82, Merkle collision 128; without grinding the first four are 76.98, 84.50, 122.36 and 131.52. The challenge phase gives 133.36 bits per main trace, about 126 after the list-decoding charge (below). The two former 128-bit profiles reach 128 on the STARK terms, but the charged challenge phase limits them to 126 and 127 proven bits; they are kept, marked, until a selector-aware degree bound or a new parameter search restores 128.
 
-**Browser (measured in `monad-pq-zk` on the same AIR).** Chrome 159 on the same M3 Max, wasm32 with SIMD, 4 Web Workers, streaming prover: 13.9 s and 305 MiB for the production profile (it misses the 10 s desktop target and is kept as the server-side option), 9.4 s and 212 MiB for `lb6 q26`, 6.5 s and 212 MiB for `lb3 q52` (medians of 3). With 16 workers every profile takes 66 to 72 s; per-row allocations in `DkimAir::eval` are the suspected cause. No mobile device was tested.
+**Browser (measured in `monad-pq-zk` on the AIR before the byte-pair lookup, which adds one periodic column and one constraint; not re-measured).** Chrome 159 on the same M3 Max, wasm32 with SIMD, 4 Web Workers, streaming prover: 13.9 s and 305 MiB for the production profile (it misses the 10 s desktop target and is kept as the server-side option), 9.4 s and 212 MiB for `lb6 q26`, 6.5 s and 212 MiB for `lb3 q52` (medians of 3). With 16 workers every profile takes 66 to 72 s; per-row allocations in `DkimAir::eval` are the suspected cause. No mobile device was tested.
 
 ## Limits
 

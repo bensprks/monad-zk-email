@@ -79,7 +79,7 @@ Details: [design](docs/design.md) · [threat model](docs/threat-model.md) ·
 ## Gas (Monad, charged = gas limit)
 
 Measured on `anvil --network monad`. The DKIM proof verifier
-(`DkimEmail100Verifier`, 100-bit, 117.7 KB proof) measures 8.58M charged gas
+(`DkimEmail100Verifier`, 100-bit, 118.1 KB proof) measures 8.62M charged gas
 on its own. The module's tests and its `request` row use a mock verifier, so
 the `request` total, which adds the two, is a projection.
 A leanSPHINCS-signed transaction is charged its EIP-7623 calldata floor on
@@ -88,8 +88,8 @@ table in [docs/gas.md](docs/gas.md).
 
 | operation | measured | projected |
 |---|---:|---:|
-| DKIM proof verification (`DkimEmail100Verifier.verify`) | 8.58M | |
-| email `request` (enrol or recover), mock DKIM verifier | 332k | ≈ 8.9M with the real DKIM verifier |
+| DKIM proof verification (`DkimEmail100Verifier.verify`) | 8.62M | |
+| email `request` (enrol or recover), mock DKIM verifier | 332k | ≈ 9.0M with the real DKIM verifier |
 | `execute` after the timelock | 140k | |
 | account signature check, real leanSPHINCS signature: execution / charged | 95.7k / 250k | |
 | user operation, 1-wei transfer, real 5,682-byte signature: charged (execution) | 255k (129k) | |

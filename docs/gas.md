@@ -41,9 +41,9 @@ cold account access).
 | account: leanSPHINCS check, real signature (standalone verifier, python_key0_0) | 5,828 | 249,980 | 249,980 | 105,317 | 95,575 |
 | account: leanSPHINCS check, real signature (standalone verifier, python_key0_1) | 5,828 | 249,980 | 249,980 | 105,355 | 95,613 |
 | LeanSphincs.verify alone (standalone, reference) | 5,860 | 250,300 | 250,300 | 85,475 |  |
-| deploy DkimEmail100Verifier (100-bit DKIM verifier) |  | 18,766,167 |  |  |  |
-| DkimEmail100Verifier.verify (end-to-end test email 0) | 125,796 | 8,559,171 | 4,777,830 |  |  |
-| DkimEmail100Verifier.verify (end-to-end test email 1) | 126,820 | 8,580,857 | 4,818,790 |  |  |
+| deploy DkimEmail100Verifier (100-bit DKIM verifier) |  | 19,046,599 |  |  |  |
+| DkimEmail100Verifier.verify (end-to-end test email 0) | 127,140 | 8,621,789 | 4,831,440 |  |  |
+| DkimEmail100Verifier.verify (end-to-end test email 1) | 124,516 | 8,560,888 | 4,727,020 |  |  |
 | registry: proposeKey (stores a new 2048-bit modulus) | 516 | 201,511 | 34,560 |  |  |
 | registry: activateKey (after timelock) | 36 | 60,775 | 22,440 |  |  |
 | registry: storeKey (account-chosen modulus) | 324 | 140,469 | 32,070 |  |  |
@@ -110,7 +110,7 @@ generation 13.2 ms, about 7.0 ms per signature.
 ## DKIM proof verification
 
 `DkimEmail100Verifier` (`crates/mze-air`, layout v2, 100 proven bits, built
-on `monad-pq-zk` tag `dkim-pin-7b1f260`) verifies one proof per call; the
+on `monad-pq-zk` tag `dkim-pin-5c2afc6`) verifies one proof per call; the
 two `verify` rows in the table above are its proofs of `mze-dkim`'s two
 end-to-end test emails. Per FRI profile, the largest charged gas over 3
 independent proofs, measured the same way (Foundry 1.9.0, this repository's
@@ -119,18 +119,23 @@ on an Apple M3 Max (median of 3, peak RSS over all runs):
 
 | profile | proof | charged gas | proving, 16 threads | 1 thread | prover RSS |
 |---|---:|---:|---:|---:|---:|
-| 100-bit `lb7 q22 qp24` (production) | 117.7 KB | 8,580,857 | 1.56 s | 10.6 s | 0.33 GiB |
-| 100-bit `lb6 q26 qp23` | 128.8 KB | 9,165,076 | 0.93 s | 6.5 s | 0.34 GiB |
-| 100-bit `lb3 q52 qp23` | 200.8 KB | 12,943,910 | 0.49 s | 3.7 s | 0.28 GiB |
-| 128-bit `lb7 q30` | 152.8 KB | 10,057,977 | 2.80 s | 22.8 s | 0.34 GiB |
-| 128-bit `lb6 q38` | 180.1 KB | 11,356,098 | 0.92 s | 6.4 s | 0.34 GiB |
+| 100-bit `lb7 q22 qp24` (production) | 118.1 KB | 8,621,789 | 2.29 s | 17.9 s | 0.33 GiB |
+| 100-bit `lb6 q26 qp23` | 130.4 KB | 9,240,021 | 1.05 s | 7.7 s | 0.33 GiB |
+| 100-bit `lb3 q52 qp23` | 200.6 KB | 12,969,920 | 0.44 s | 3.3 s | 0.28 GiB |
+| 126-bit (was 128) `lb7 q30` | 153.2 KB | 10,102,643 | 2.59 s | 21.0 s | 0.34 GiB |
+| 127-bit (was 128) `lb6 q38` | 179.4 KB | 11,361,855 | 0.94 s | 6.6 s | 0.34 GiB |
 
-- **Runtime** 85,706 bytes for every profile, under Monad's 128 KiB limit.
-  Deploying the production verifier costs 18.8M charged gas, once.
-- **Compiler settings.** With 1,000,000 optimizer runs instead of 10,000 the
-  production row measures 8,573,364 (−7.5k, −0.09%) with an 88,339-byte
+- **Runtime** 86,999 bytes for every profile, under Monad's 128 KiB limit.
+  Deploying the production verifier costs 19.0M charged gas, once.
+- **Former 128-bit rows.** Their STARK terms reach 128 bits, but the
+  challenge phase, charged over the list-decoding list, limits them to 126
+  and 127 proven bits (`crates/mze-air/README.md`). Single-thread times are
+  dominated by query-pow grinding.
+- **Compiler settings.** On the previous pin, with 1,000,000 optimizer runs
+  instead of 10,000 the production row measured 8,573,364 (−7.5k, −0.09%) with an 88,339-byte
   runtime; the repository keeps 10,000.
-- **Browser.** `monad-pq-zk` measured the same AIR in Chrome 159 on the same
+- **Browser.** `monad-pq-zk` measured the AIR before the byte-pair lookup
+  (one periodic column and one constraint fewer; not re-measured) in Chrome 159 on the same
   machine (wasm32 with SIMD, 4 Web Workers): 13.9 s for the production
   profile, above the 10 s desktop target, so it is a server-side option;
   9.4 s for `lb6 q26` and 6.5 s for `lb3 q52` (medians of 3). No mobile device was tested.
@@ -145,9 +150,9 @@ repository. Adding the two measurements gives a projection:
 
 | operation | measured part (mock DKIM verifier) | projected total |
 |---|---:|---:|
-| email `request` (enrol or recover) | 332k | ≈ 8.9M |
+| email `request` (enrol or recover) | 332k | ≈ 9.0M |
 
-The total adds the verifier's measured 8.58M (production profile) to the
+The total adds the verifier's measured 8.62M (production profile) to the
 measured module path, so it counts the transaction base cost twice; it is an
 upper estimate.
 
