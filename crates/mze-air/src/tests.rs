@@ -1,4 +1,4 @@
-use p3_field::{BasedVectorSpace, PrimeCharacteristicRing, PrimeField32};
+use p3_field::{BasedVectorSpace, Field, PrimeCharacteristicRing, PrimeField32};
 use p3_matrix::Matrix;
 use p3_matrix::dense::RowMajorMatrix;
 
@@ -142,6 +142,338 @@ fn rejects_non_canonical_public_inputs() {
         );
         assert_rejects(&main, &bad, &what);
     }
+}
+
+/// SplitMix64: reproducible samples without a dev-dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn field(&mut self) -> F {
+        F::from_u64(self.next() % u64::from(F::ORDER_U32))
+    }
+
+    /// One class bit, with the upper-case bit at random.
+    fn one_hot(&mut self) -> u32 {
+        1 << self.below(parser::NUM_CLASSES) | (self.next() as u32 & 1) << parser::UP
+    }
+
+    /// Any 19-bit class pattern.
+    fn pattern(&mut self) -> u32 {
+        self.next() as u32 & ((1 << parser::NUM_CLASS_BITS) - 1)
+    }
+}
+
+fn int(v: i64) -> F {
+    let f = F::from_u64(v.unsigned_abs());
+    if v < 0 { -f } else { f }
+}
+
+fn one_hot(bits: u32) -> bool {
+    (bits & ((1 << parser::NUM_CLASSES) - 1)).count_ones() == 1
+}
+
+/// The term an honest prover adds to the LogUp running sum `A_LOG` for a row's byte, as
+/// `aux::aux_trace` computes it.
+fn lookup_term(row: &[F]) -> EF {
+    let ch = test_challenges();
+    let q = (0..parser::NUM_CLASS_BITS)
+        .fold(F::from_u32(parser::BYTE_SHIFT) * row[BYTE], |acc, k| {
+            acc + F::from_u32(1 << k) * row[IND + k]
+        });
+    (ch[air::CH_BETA] - q).inverse() * row[CM]
+}
+
+/// A forged row: its new class bits and the shift added to its `BYTE`.
+type Edit = (usize, u32, F);
+
+/// Forgeries against one honest trace, each checked with the aux trace an honest prover would build
+/// for the forged main trace.
+struct Forger {
+    main: RowMajorMatrix<F>,
+    aux: RowMajorMatrix<EF>,
+    pv: Vec<F>,
+    /// Per family and field part: forgeries tried and accepted, each also counted when every
+    /// edited byte stays one-hot.
+    stats: std::collections::BTreeMap<(&'static str, &'static str), [usize; 4]>,
+    accepted: Vec<(&'static str, Vec<Edit>)>,
+}
+
+impl Forger {
+    fn new(k: usize) -> Self {
+        let (_, main, pv) = honest(k);
+        let aux = DkimAir::new().generate_aux_trace(&main, &pv, &test_challenges());
+        let stats = Default::default();
+        Self {
+            main,
+            aux,
+            pv,
+            stats,
+            accepted: Vec::new(),
+        }
+    }
+
+    fn row(&self, r: usize) -> &[F] {
+        &self.main.values[r * WIDTH..(r + 1) * WIDTH]
+    }
+
+    fn bits(&self, r: usize) -> u32 {
+        (0..parser::NUM_CLASS_BITS)
+            .map(|k| self.row(r)[IND + k].as_canonical_u32() << k)
+            .sum()
+    }
+
+    /// Starts `r` of the limb pairs: header bytes `r`, `r + 1` that form one 16-bit message limb,
+    /// both read in `state`.
+    fn pairs(&self, state: State) -> Vec<usize> {
+        let col = STATE + state as usize;
+        let starts: Vec<usize> = (0..self.main.height() - 1)
+            .step_by(2)
+            .filter(|&r| {
+                [r, r + 1]
+                    .iter()
+                    .all(|&i| self.row(i)[PH] == F::ONE && self.row(i)[col] == F::ONE)
+            })
+            .collect();
+        for &r in &starts {
+            let limb = F::from_u32(256) * self.row(r)[BYTE] + self.row(r + 1)[BYTE];
+            let w = &self.row(r)[chip::W..chip::W + 2];
+            assert!(w.contains(&limb), "row {r} does not start a limb");
+        }
+        starts
+    }
+
+    /// Writes each edit's class bits and adds its shift to `BYTE`; returns the edits that undo it.
+    fn apply(&mut self, edits: &[Edit]) -> Vec<Edit> {
+        let mut undo = Vec::with_capacity(edits.len());
+        for &(r, bits, shift) in edits {
+            undo.push((r, self.bits(r), -shift));
+            for k in 0..parser::NUM_CLASS_BITS {
+                self.main.values[r * WIDTH + IND + k] = F::from_bool(bits >> k & 1 == 1);
+            }
+            self.main.values[r * WIDTH + BYTE] += shift;
+        }
+        undo.reverse();
+        undo
+    }
+
+    fn shift_log(&mut self, deltas: &[(usize, EF)], sign: EF) {
+        let h = self.main.height();
+        for &(r, d) in deltas {
+            for i in r + 1..h {
+                self.aux.values[i * AUX_WIDTH + A_LOG] += sign * d;
+            }
+        }
+    }
+
+    /// Records `edits` as accepted if every constraint holds on the forged main trace. Where only
+    /// the lookup reads the edited rows (values of fields the statement does not read), the forger
+    /// keeps the honest aux trace and moves the LogUp running sum after each edited row by the
+    /// change in its term, so only the closing row can object. Elsewhere (field names) a one-hot
+    /// forgery gets the whole aux trace rebuilt; a forgery that is not one-hot keeps the honest
+    /// aux trace with the same LogUp patch.
+    fn attempt(&mut self, family: &'static str, edits: &[Edit]) {
+        let h = self.main.height();
+        let other = STATE + State::OtherValue as usize;
+        let all_one_hot = edits.iter().all(|e| one_hot(e.1));
+        let rebuild = all_one_hot && edits.iter().any(|&(r, ..)| self.row(r)[other] != F::ONE);
+        let before: Vec<EF> = edits
+            .iter()
+            .map(|&(r, ..)| lookup_term(self.row(r)))
+            .collect();
+        let undo = self.apply(edits);
+        let ok = if rebuild {
+            let aux = DkimAir::new().generate_aux_trace(&self.main, &self.pv, &test_challenges());
+            failures_in(&self.main, &aux, &self.pv, 0..h, 1).is_empty()
+        } else {
+            let deltas: Vec<(usize, EF)> = edits
+                .iter()
+                .zip(&before)
+                .map(|(&(r, ..), &b)| (r, lookup_term(self.row(r)) - b))
+                .collect();
+            self.shift_log(&deltas, EF::ONE);
+            let mut near: Vec<usize> = edits
+                .iter()
+                .flat_map(|&(r, ..)| r - 1..r + 2)
+                .chain([h - 1])
+                .collect();
+            near.sort_unstable();
+            near.dedup();
+            // Other rows read unchanged main values and `A_LOG` differences, which the patch
+            // keeps; only the closing row sees the moved sum against row 0.
+            let ok = failures_in(&self.main, &self.aux, &self.pv, near, 1).is_empty();
+            self.shift_log(&deltas, EF::NEG_ONE);
+            ok
+        };
+        self.apply(&undo);
+        let part = if rebuild || edits.iter().any(|&(r, ..)| self.row(r)[other] != F::ONE) {
+            "names"
+        } else {
+            "values"
+        };
+        let s = self.stats.entry((family, part)).or_default();
+        s[0] += 1;
+        s[1] += usize::from(all_one_hot);
+        if ok {
+            s[2] += 1;
+            s[3] += usize::from(all_one_hot);
+            self.accepted.push((family, edits.to_vec()));
+        }
+    }
+
+    /// The limb pair edit that holds the former single-element keys `class bits + 2^19 BYTE` and
+    /// the limb: class bits `c_r - d` and `c_{r+1} + 256 d`, bytes shifted by `d / 2^19` and
+    /// `-256 d / 2^19`. `None` unless both are 19-bit patterns.
+    fn key_preserving(&self, r: usize, d: i64) -> Option<[Edit; 2]> {
+        let (hi, lo) = (
+            i64::from(self.bits(r)) - d,
+            i64::from(self.bits(r + 1)) + 256 * d,
+        );
+        let range = 0..1i64 << parser::NUM_CLASS_BITS;
+        if d == 0 || !range.contains(&hi) || !range.contains(&lo) {
+            return None;
+        }
+        let inv = F::from_u32(1 << parser::NUM_CLASS_BITS).inverse();
+        Some([
+            (r, hi as u32, int(d) * inv),
+            (r + 1, lo as u32, int(-256 * d) * inv),
+        ])
+    }
+
+    /// Every `d` that [`Self::key_preserving`] accepts for the pair at `r`.
+    fn key_preserving_shifts(&self, r: usize) -> std::ops::RangeInclusive<i64> {
+        let (c0, c1) = (i64::from(self.bits(r)), i64::from(self.bits(r + 1)));
+        let top = (1i64 << parser::NUM_CLASS_BITS) - 1;
+        (c0 - top).max((-c1).div_euclid(256) + i64::from((-c1).rem_euclid(256) != 0))
+            ..=c0.min((top - c1).div_euclid(256))
+    }
+
+    /// A limb pair edit with any class bits and a shift of `delta` on the high byte, `-256 delta`
+    /// on the low byte, which holds the limb.
+    fn limb_preserving(r: usize, delta: F, hi: u32, lo: u32) -> [Edit; 2] {
+        [(r, hi, delta), (r + 1, lo, -F::from_u32(256) * delta)]
+    }
+
+    /// A key-preserving edit of the pair at `r`: towards a random one-hot high byte where that is
+    /// one, else by a random shift in its range; a limb-preserving edit by a random field shift if
+    /// the pair has no key-preserving edit.
+    fn random_pair(&self, r: usize, rng: &mut Rng) -> [Edit; 2] {
+        let toward = i64::from(self.bits(r)) - i64::from(rng.one_hot());
+        let range = self.key_preserving_shifts(r);
+        let (lo, n) = (
+            *range.start(),
+            (range.end() - range.start() + 1).max(1) as usize,
+        );
+        let any = lo + rng.below(n) as i64;
+        self.key_preserving(r, toward)
+            .or_else(|| self.key_preserving(r, any))
+            .unwrap_or_else(|| Self::limb_preserving(r, rng.field(), rng.one_hot(), rng.one_hot()))
+    }
+}
+
+/// The byte-class lookup binds each header byte's parser classes to the hashed byte, so no forger
+/// can relabel the bytes of a hashed limb. Every forgery below holds each 16-bit message limb, so
+/// only the lookup (and the parser, for the new classes) can object:
+///
+/// - `exhaustive`: on sampled limb pairs in fields the statement does not read, every shift that
+///   holds the former single-element keys `class bits + 2^19 BYTE`. Holding a key fixes
+///   `BYTE` up to an integer multiple of `2^-19`, so these are all of that encoding's forgeries on
+///   those pairs, over the whole field.
+/// - `structured`: shifts `d = 2^a - 2^b`, which keep both bytes one-hot, and a few others, on every
+///   limb pair in those values and in field names (whose bytes the field-name RLC reads).
+/// - `random`: a uniformly random field shift with random class bits, one-hot or not.
+/// - `chain`: two to four adjacent limb pairs at once, across limb and word boundaries. A limb's
+///   two bytes are the only edits that hold it, so a multi-byte edit that holds every limb is a
+///   set of pair edits.
+#[test]
+fn rejects_byte_class_aliasing() {
+    let mut f = Forger::new(0);
+    let mut rng = Rng(0x5eed);
+    let other = f.pairs(State::OtherValue);
+    let names = f.pairs(State::Name);
+    assert!(
+        other.len() > 8 && names.len() > 8,
+        "{} {}",
+        other.len(),
+        names.len()
+    );
+
+    for i in 0..4 {
+        let r = other[i * (other.len() - 1) / 3];
+        for d in f.key_preserving_shifts(r) {
+            if let Some(e) = f.key_preserving(r, d) {
+                f.attempt("exhaustive", &e);
+            }
+        }
+    }
+
+    let mut shifts = vec![-256i64, -64, -16, -2, 1, 2, 16, 256];
+    for a in 0..10 {
+        for b in 0..10 {
+            if a != b {
+                shifts.push((1 << a) - (1 << b));
+            }
+        }
+    }
+    for &r in other.iter().chain(&names) {
+        for &d in &shifts {
+            if let Some(e) = f.key_preserving(r, d) {
+                f.attempt("structured", &e);
+            }
+        }
+    }
+
+    for &r in other.iter().chain(&names) {
+        for j in 0..4 {
+            let (hi, lo) = if j % 2 == 0 {
+                (rng.one_hot(), rng.one_hot())
+            } else {
+                (rng.pattern(), rng.pattern())
+            };
+            let e = Forger::limb_preserving(r, rng.field(), hi, lo);
+            f.attempt("random", &e);
+        }
+    }
+
+    for (pairs, n) in [(&other, 256), (&names, 16)] {
+        for _ in 0..n {
+            let k = 2 + rng.below(3);
+            let start = rng.below(pairs.len());
+            let run: Vec<usize> = (0..k).map(|j| pairs[start] + 2 * j).collect();
+            if !run.iter().all(|r| pairs.contains(r)) {
+                continue;
+            }
+            let e: Vec<Edit> = run
+                .iter()
+                .flat_map(|&r| f.random_pair(r, &mut rng))
+                .collect();
+            f.attempt("chain", &e);
+        }
+    }
+
+    for ((family, part), [tried, one_hot, accepted, accepted_one_hot]) in &f.stats {
+        eprintln!(
+            "{family} ({part}): {accepted} of {tried} accepted; one-hot {accepted_one_hot} of {one_hot}"
+        );
+    }
+    let one_hot: usize = f.stats.values().map(|s| s[1]).sum();
+    assert!(one_hot > 0, "no one-hot forgery");
+    assert!(
+        f.accepted.is_empty(),
+        "accepted {} forgeries: {:?}",
+        f.accepted.len(),
+        &f.accepted[..f.accepted.len().min(3)]
+    );
 }
 
 fn rows_where(main: &RowMajorMatrix<F>, pred: impl Fn(&[F]) -> bool) -> Vec<usize> {
