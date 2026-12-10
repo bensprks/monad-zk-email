@@ -62,17 +62,36 @@ fn sign(k: &RsaPrivateKey, header_input: &[u8]) -> String {
 
 /// A relaxed/relaxed email whose Subject is folded across two lines, with From and Subject oversigned.
 fn relaxed_email(k: &RsaPrivateKey, body: &str, extra_tags: &str) -> Vec<u8> {
+    relaxed_email_with(
+        k,
+        body,
+        extra_tags,
+        (
+            "Alice Example  <Alice@Example.com>",
+            "Alice Example <Alice@Example.com>",
+        ),
+        &format!("d={DOMAIN}; s={SELECTOR};"),
+    )
+}
+
+/// `from` is (raw value, relaxed value); `ds` is how the `d=` and `s=` tags are written.
+fn relaxed_email_with(
+    k: &RsaPrivateKey,
+    body: &str,
+    extra_tags: &str,
+    from: (&str, &str),
+    ds: &str,
+) -> Vec<u8> {
     let cmd = command().text();
     let split = cmd.find(" on chain").unwrap();
     let (subj1, subj2) = cmd.split_at(split);
     let body_hash = STANDARD.encode(Sha256::digest(body.as_bytes()));
     let h = "from:subject:date:to:message-id:from:subject";
-    let tags =
-        format!("v=1; a=rsa-sha256; c=relaxed/relaxed; d={DOMAIN}; s={SELECTOR};{extra_tags}");
+    let tags = format!("v=1; a=rsa-sha256; c=relaxed/relaxed; {ds}{extra_tags}");
 
     // Canonical (relaxed) signed headers, written out by hand.
     let mut input = String::new();
-    input += "from:Alice Example <Alice@Example.com>\r\n";
+    input += &format!("from:{}\r\n", from.1);
     input += &format!("subject:{cmd}\r\n");
     input += "date:Thu, 10 Dec 2026 12:00:00 +0000\r\n";
     input += "to:recovery@relay.test\r\n";
@@ -84,7 +103,7 @@ fn relaxed_email(k: &RsaPrivateKey, body: &str, extra_tags: &str) -> Vec<u8> {
     let mut eml = String::new();
     eml +=
         &format!("DKIM-Signature: {tags}\r\n\th={h}; bh={body_hash};\r\n\tb={b1}\r\n\t {b2}\r\n");
-    eml += "From: Alice Example  <Alice@Example.com>\r\n";
+    eml += &format!("From: {}\r\n", from.0);
     eml += "To: recovery@relay.test\r\n";
     eml += &format!("Subject: {subj1}\r\n{subj2}\r\n");
     eml += "Date: Thu, 10 Dec 2026 12:00:00 +0000\r\n";
@@ -157,7 +176,31 @@ fn relaxed_email_verifies_and_builds_witness() {
         format!("0x{}", hex::encode(Sha256::digest(&null_pre)))
     );
 
-    write_or_check_fixture(&k, &w);
+    write_or_check_fixture(&k, &w, "dkim-statement", &eml);
+}
+
+/// A quoted display name holding a comma, and FWS around `=` in `d=` and `s=`. Also written out as
+/// a fixture so the DKIM circuit is tested on the same email.
+#[test]
+fn quoted_display_name_and_spaced_tags() {
+    let k = key();
+    let eml = relaxed_email_with(
+        &k,
+        "Please set my new key.\r\n",
+        "",
+        (
+            "\"Doe,  John\" <John@Example.com>",
+            "\"Doe, John\" <John@Example.com>",
+        ),
+        &format!("d = {DOMAIN} ; s = {SELECTOR} ;"),
+    );
+    let w = witness::build(&eml, &dns_record(&k), DOMAIN, SELECTOR, &salt()).unwrap();
+    assert_eq!(w.from_address, "john@example.com");
+    let at = |s: verify::Span| &w.header_input[s.start..s.start + s.len];
+    assert_eq!(at(w.d_value), DOMAIN.as_bytes());
+    assert_eq!(at(w.s_value), SELECTOR.as_bytes());
+    assert!(w.header_input.windows(14).any(|x| x == b"d = example.co"));
+    write_or_check_fixture(&k, &w, "dkim-statement-quoted", &eml);
 }
 
 #[test]
@@ -322,7 +365,21 @@ fn rejects_weak_revoked_and_odd_keys() {
 
 // ---------------------------------------------------------------- fixture
 
-fn write_or_check_fixture(k: &RsaPrivateKey, w: &witness::DkimWitness) {
+fn write_or_check(path: &str, text: &[u8]) {
+    if std::env::var_os("UPDATE_FIXTURES").is_some() {
+        std::fs::write(path, text).unwrap();
+    } else {
+        let existing = std::fs::read(path).expect("fixture missing: run with UPDATE_FIXTURES=1");
+        assert!(
+            existing == text,
+            "{path} out of date: run with UPDATE_FIXTURES=1"
+        );
+    }
+}
+
+/// Writes (or checks) `contracts/test/fixtures/<name>.json` with the public statement, and the raw
+/// email and key record under `crates/mze-dkim/tests/fixtures/`.
+fn write_or_check_fixture(k: &RsaPrivateKey, w: &witness::DkimWitness, name: &str, eml: &[u8]) {
     let cmd = &w.command;
     let modulus = dns::parse_key_record(&dns_record(k))
         .unwrap()
@@ -347,19 +404,15 @@ fn write_or_check_fixture(k: &RsaPrivateKey, w: &witness::DkimWitness) {
         "commandHash": format!("0x{}", hex::encode(&w.command_hash)),
         "publicInputs": w.public_inputs,
     });
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../contracts/test/fixtures/dkim-statement.json"
-    );
+    let dir = env!("CARGO_MANIFEST_DIR");
     let text = serde_json::to_string_pretty(&fixture).unwrap() + "\n";
-    if std::env::var_os("UPDATE_FIXTURES").is_some() {
-        std::fs::write(path, text).unwrap();
-    } else {
-        let existing =
-            std::fs::read_to_string(path).expect("fixture missing: run with UPDATE_FIXTURES=1");
-        assert_eq!(
-            existing, text,
-            "fixture out of date: run with UPDATE_FIXTURES=1"
-        );
-    }
+    write_or_check(
+        &format!("{dir}/../../contracts/test/fixtures/{name}.json"),
+        text.as_bytes(),
+    );
+    write_or_check(&format!("{dir}/tests/fixtures/{name}.eml"), eml);
+    write_or_check(
+        &format!("{dir}/tests/fixtures/test-key.dns.txt"),
+        (dns_record(k) + "\n").as_bytes(),
+    );
 }

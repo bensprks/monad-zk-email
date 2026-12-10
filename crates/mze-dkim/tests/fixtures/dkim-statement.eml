@@ -1,0 +1,12 @@
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.com; s=s2026;
+	h=from:subject:date:to:message-id:from:subject; bh=E/tzUBV5VsF7NjFmQLQkZZpmJPiizIlGv9F7jh0KWA8=;
+	b=LDLKYkePAH4mZ64E9zNnEyFGLONs4B6gw45j9x9T8tfbrsyKmY/xRFXD1Y04v1sMzuEYguDsX4Bq+Y1kDD0QS7rCPNYijMYkok5e
+	 WuyAuLA1GMVOyJMmr6lfzPZgKNRy+6F8GSTxreDIZxmUHp1T45ftPH6Xswft2dZ6cIYwNLNiVeOXZpY3lIoZck+GU9FULSgzK33bXnxKyMgqaXbkC0eaM7EtjfxTxNRUlRIkiwTN0Ka+er/b09eGz6vB5m2I7Wir+pVQyVzrSFl0XM3783xlgJqTFgIyfV7LizEPgU/ER5bL1a6RZ7vQjnb20dbizzBWxltMJP1S6ew6joQraw==
+From: Alice Example  <Alice@Example.com>
+To: recovery@relay.test
+Subject: monad-zk-email: set key 0x5f0c1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1 for account 0xa11ce00000000000000000000000000000000001
+ on chain 143 nonce 1 expires 1900000000 via 0x3333333333333333333333333333333333333333
+Date: Thu, 10 Dec 2026 12:00:00 +0000
+Message-ID: <1@example.com>
+
+Please set my new key.

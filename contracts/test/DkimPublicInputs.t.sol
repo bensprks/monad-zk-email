@@ -19,7 +19,12 @@ contract DkimPublicInputsTest is Test {
     ///         Subject command, command hash, commitment and nullifier preimages and 279-element
     ///         public-input vector.
     function test_MatchesRustFixture() public view {
-        string memory j = vm.readFile("test/fixtures/dkim-statement.json");
+        _checkFixture("test/fixtures/dkim-statement.json");
+        _checkFixture("test/fixtures/dkim-statement-quoted.json");
+    }
+
+    function _checkFixture(string memory path) internal view {
+        string memory j = vm.readFile(path);
         bytes32 newKey = vm.parseJsonBytes32(j, ".newKey");
         address account = vm.parseJsonAddress(j, ".account");
         uint256 chainId = vm.parseJsonUint(j, ".chainId");
@@ -54,7 +59,12 @@ contract DkimPublicInputsTest is Test {
     /// @notice The commitment and nullifier preimages documented in the layout reproduce the
     ///         fixture's values under the SHA-256 precompile.
     function test_CommitmentAndNullifierPreimages() public view {
-        string memory j = vm.readFile("test/fixtures/dkim-statement.json");
+        _checkPreimages("test/fixtures/dkim-statement.json");
+        _checkPreimages("test/fixtures/dkim-statement-quoted.json");
+    }
+
+    function _checkPreimages(string memory path) internal view {
+        string memory j = vm.readFile(path);
         bytes32 salt = vm.parseJsonBytes32(j, ".salt");
         bytes memory addr = bytes(vm.parseJsonString(j, ".fromAddress"));
         bytes memory padded = new bytes(120);

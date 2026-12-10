@@ -193,6 +193,26 @@ mod tests {
     #[test]
     fn rejects_duplicate_tags() {
         assert!(tag_list(b"a=1; a=2").is_err());
+        assert!(tag_list(b"d=x.com; d =x.com").is_err());
+        assert!(tag_list(b"s = a; s=b").is_err());
+    }
+
+    /// RFC 6376 §3.2 allows FWS around `=`; relaxed canonicalization leaves single spaces. Spaces
+    /// inside a `d=`, `s=` or `c=` value are not part of the value (the circuit skips them too).
+    #[test]
+    fn whitespace_around_and_inside_tag_values() {
+        let v = b" v=1; a=rsa-sha256; c = relaxed / relaxed; d = Exa mple.com ; s = sel ; h=from; bh=AAAA; b=AAAA";
+        let s = DkimSignature::parse(v).unwrap();
+        assert_eq!(s.domain, "example.com");
+        assert_eq!(s.selector, "sel");
+        assert_eq!(
+            (s.canon_header, s.canon_body),
+            (Canon::Relaxed, Canon::Relaxed)
+        );
+        let l =
+            DkimSignature::parse(b"v=1; a=rsa-sha256; d=x.com; s=s; h=from; bh=AAAA; b=AAAA; l =5")
+                .unwrap();
+        assert_eq!(l.body_length, Some(5)); // and `verify` refuses any l=
     }
 
     #[test]

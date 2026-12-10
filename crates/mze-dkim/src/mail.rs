@@ -124,29 +124,44 @@ pub const MAX_ADDRESS_BYTES: usize = 120;
 ///
 /// The grammar, identical to the DKIM circuit's (`docs/public-inputs.md`, rule 4):
 ///
-/// - `V` contains none of `,` `;` `:`, at most one `<` and at most one `>`.
-/// - If `V` contains `<`, then `V = D "<" A ">"` with `>` its last byte; the display name `D`
-///   (possibly empty) may hold any other bytes. Otherwise `V = A`.
-/// - `A` is 1..=120 bytes in `0x21..=0x7e`, none of `" ( ) , ; : < > \ [ ]`, with exactly one
-///   `@` that is neither its first nor its last byte.
+/// - **Bare form** (no `<` in `V`): `V = A`.
+/// - **Angle form**: `V = D "<" A ">"`, with `>` the last byte of `V`. The display name `D` is
+///   read left to right. Outside quotes its bytes are `0x20..=0x7e` except `,` `;` `@` `:` `>`
+///   `\`; a `"` opens a quoted part, and the first `<` ends `D`. Inside quotes the bytes are
+///   `0x20..=0x7e` except `\` (no escapes), and the next `"` closes the quoted part.
+/// - **Address** `A`: 1..=120 bytes in `0x21..=0x7e`, none of `" ( ) , ; : < > \ [ ]`, with
+///   exactly one `@` that is neither its first nor its last byte.
 ///
-/// Groups, address lists, comments and quoted display names containing a comma are refused.
+/// So `"Doe, John" <j@x.com>` and RFC 2047 encoded-words are accepted, while address lists,
+/// groups, `attacker@x.com <victim@x.com>`, comments and raw non-ASCII are refused.
 pub fn from_address(value: &[u8]) -> Result<String> {
     const ONE: Error = Error::Policy("From must hold exactly one mailbox");
-    if value.iter().any(|&b| matches!(b, b',' | b';' | b':')) {
-        return Err(ONE);
-    }
-    let count = |c: u8| value.iter().filter(|&&b| b == c).count();
-    let addr = match (count(b'<'), count(b'>')) {
-        (0, 0) => value,
-        (1, 1) => {
-            let open = value.iter().position(|&b| b == b'<').unwrap();
-            if value.last() != Some(&b'>') {
+    let addr = if !value.contains(&b'<') {
+        value
+    } else {
+        let mut quoted = false;
+        let mut open = None;
+        for (i, &b) in value.iter().enumerate() {
+            if !(0x20..=0x7e).contains(&b) || b == b'\\' {
                 return Err(ONE);
             }
-            &value[open + 1..value.len() - 1]
+            if b == b'"' {
+                quoted = !quoted;
+            } else if !quoted {
+                if b == b'<' {
+                    open = Some(i);
+                    break;
+                }
+                if matches!(b, b',' | b';' | b'@' | b':' | b'>') {
+                    return Err(ONE);
+                }
+            }
         }
-        _ => return Err(ONE),
+        let open = open.ok_or(ONE)?;
+        if value.last() != Some(&b'>') {
+            return Err(ONE);
+        }
+        &value[open + 1..value.len() - 1]
     };
     let bad = |b: u8| {
         !(0x21..=0x7e).contains(&b)
@@ -200,31 +215,38 @@ mod tests {
 
     #[test]
     fn from_address_forms() {
-        let ok = |v: &[u8]| from_address(v).unwrap();
-        assert_eq!(ok(b"Alice@Example.com"), "alice@example.com");
-        assert_eq!(ok(b"\"Alice\" <alice@example.com>"), "alice@example.com");
-        assert_eq!(
-            ok(b"Alice Example <alice@example.com>"),
-            "alice@example.com"
-        );
-        assert_eq!(ok(b"<alice@example.com>"), "alice@example.com");
-        assert_eq!(
-            ok(b"\"bob@evil.test\" <alice@example.com>"),
-            "alice@example.com"
-        );
-        // Non-ASCII display names are fine; the address itself must be ASCII.
-        assert_eq!(ok("Zoë <zoe@example.com>".as_bytes()), "zoe@example.com");
-        assert_eq!(
-            ok(b"=?UTF-8?B?WsO2ZQ==?= <zoe@example.com>"),
-            "zoe@example.com"
-        );
+        for (v, want) in [
+            (&b"Alice@Example.com"[..], "alice@example.com"),
+            (b"\"Alice\" <alice@example.com>", "alice@example.com"),
+            (b"Alice Example <alice@example.com>", "alice@example.com"),
+            (b"<alice@example.com>", "alice@example.com"),
+            (
+                b"\"bob@evil.test\" <alice@example.com>",
+                "alice@example.com",
+            ),
+            (b"\"Doe, John\" <john@example.com>", "john@example.com"),
+            (
+                b"\"<victim@corp.com>\" <attacker@corp.com>",
+                "attacker@corp.com",
+            ),
+            (b"\"a\" b (c) \"d;e\" <x@example.com>", "x@example.com"),
+            (b"=?UTF-8?B?WsO2ZQ==?= <zoe@example.com>", "zoe@example.com"),
+        ] {
+            assert_eq!(
+                from_address(v).unwrap(),
+                want,
+                "{}",
+                String::from_utf8_lossy(v)
+            );
+        }
     }
 
     #[test]
     fn from_address_refuses_more_than_one_mailbox() {
         for v in [
-            // A second mailbox before an angle address: the old parser returned the victim.
+            // A second mailbox before an angle address: the first parser returned the victim.
             &b"attacker@corp.com, <victim@corp.com>"[..],
+            b"attacker@corp.com <victim@corp.com>",
             b"attacker@corp.com; <victim@corp.com>",
             b"a@x.com, b@y.com",
             b"<a@x.com>, <b@y.com>",
@@ -233,13 +255,19 @@ mod tests {
             b"<victim@corp.com> <attacker@corp.com>",
             b"group: a@x.com, b@y.com;",
             b"undisclosed-recipients:;",
-            b"\"Doe, John\" <john@example.com>",
+            b"Doe, John <john@example.com>",
+            b"\"unterminated <a@x.com>",
+            b"\"a\\\"b\" <a@x.com>",
+            b"Name > <a@x.com>",
             b"Name <a@x.com",
             b"Name a@x.com>",
             b"<a@x.com> trailing",
         ] {
             assert!(from_address(v).is_err(), "{}", String::from_utf8_lossy(v));
         }
+        // Raw non-ASCII display names are refused (encoded-words are fine).
+        assert!(from_address("Zoë <zoe@example.com>".as_bytes()).is_err());
+        assert!(from_address("\"Zoë\" <zoe@example.com>".as_bytes()).is_err());
     }
 
     #[test]

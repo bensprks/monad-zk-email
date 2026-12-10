@@ -81,22 +81,32 @@ rejects a longer `H` with `Error::HeaderTooLong`.
    the `d=` tag, lowercased, equals the public domain bytes, and the value of
    the `s=` tag, lowercased, equals the public selector bytes. A tag is matched
    only at the start of a tag-spec: right after the field's colon or after a
-   `;`, optionally followed by one space. Values such as `bh=` may contain `=`.
+   `;`, optionally followed by one space. RFC 6376 allows whitespace around
+   `=`, and relaxed canonicalization leaves it as single spaces, so a space
+   may follow the tag name (`d =x`), and spaces inside a `d=`, `s=` or `c=`
+   value are skipped (`d= example.com ;` gives `example.com`). `l=`, with or
+   without a space, is refused, and so is a duplicate `d`, `s` or `c` tag.
+   Values such as `bh=` may contain `=`.
 4. **From.** Exactly one field of `H` starts with `from:` at a line start.
-   Its value `V` (the bytes between `from:` and the CRLF) must match exactly:
+   Its value `V` (the bytes between `from:` and the CRLF) is either:
 
-   - `V` contains none of `,` `;` `:`, at most one `<` and at most one `>`;
-   - if `V` contains `<`, then `V = D "<" A ">"` with `>` the last byte of
-     `V`, and the display name `D` (possibly empty) is any other bytes;
-     otherwise `V = A`;
-   - the address `A` is 1..120 bytes, each in `0x21..0x7e` and none of
-     `" ( ) , ; : < > \ [ ]`, with exactly one `@`, neither first nor last.
+   - **bare**: `V` holds no `<`, and `V = A`; or
+   - **angle**: `V = D "<" A ">"`, with `>` the last byte of `V`. The display
+     name `D` is read left to right. Outside quotes its bytes are
+     `0x20..0x7e` except `,` `;` `@` `:` `>` `\`; a `"` opens a quoted part,
+     and the first `<` ends `D`. Inside quotes the bytes are `0x20..0x7e`
+     except `\` (there are no escapes), and the next `"` closes it.
 
-   `A` is lowercased. Its domain (after the `@`) equals the public domain
-   exactly; subdomains do not match. This refuses groups, address lists,
-   comments and quoted display names that contain a comma: one value, one
-   mailbox. `mze-dkim` (`mail::from_address`) and the circuit implement the
-   same rule.
+   The address `A` is 1..120 bytes, each in `0x21..0x7e` and none of
+   `" ( ) , ; : < > \ [ ]`, with exactly one `@`, neither first nor last.
+   `A` is lowercased, and its domain (after the `@`) equals the public domain
+   exactly; subdomains do not match.
+
+   One value, one mailbox: address lists, groups, `attacker@x.com
+   <victim@x.com>` and comments are refused, while `"Doe, John" <j@x.com>`
+   and RFC 2047 encoded-words are accepted. Raw non-ASCII is refused.
+   `mze-dkim` (`mail::from_address`) and the circuit implement the same rule;
+   `crates/mze-dkim/tests/fixtures` holds signed test emails that exercise it.
 5. **Commitment.** With the lowercased address `A` (1..120 bytes) zero-padded
    to 120 bytes, over a fixed 161-byte preimage (3 SHA-256 blocks):
 

@@ -37,8 +37,21 @@ Verifiers come from [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk)
 3. A prover turns the email into a STARK proving that the email is DKIM-signed
    under the registry's key for (d, s), that its From address matches the
    account's commitment, and that its Subject is exactly that command.
-4. Anyone submits the proof. After the account's delay (1–90 days) anyone
+4. Anyone submits the proof. After the timelock (the account's 1–90 day delay
+   for a recovery; 1 day for an enrolment, which has no key to veto) anyone
    executes it, unless the current key vetoed it.
+
+## Security level
+
+- **Account key:** `TargetSumXmss` with parameter set `W16_V32` (Winternitz
+  w = 16, 32 chains, Keccak-256) from `monad-pq-zk`: about 124.7 bits of
+  proven classical security and 59.2 bits of proven quantum security, as
+  computed in `monad-pq-zk`. The tree height is 14 by default, so one key signs
+  up to 16,384 user operations before it must be rotated. Until the verifier
+  ships, the tests use a mock (`contracts/test/mocks`).
+- **Email:** DKIM is RSA-2048 and not post-quantum, which is why email can only
+  start a timelocked change that the account key can veto (see the
+  [threat model](docs/threat-model.md)).
 
 Hashes: Keccak-256, SHA-256, or `monad-pq-zk`'s Rescue-24 for long-lived
 state; proof commitments and transcripts are Keccak-256. The commitment and
