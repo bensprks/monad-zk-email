@@ -16,8 +16,10 @@ leanSPHINCS: user operations carry real signatures of their hashes, made by `mze
 implementation verifies them with its inherited `LeanSphincs`. The placement choice is measured on
 upstream's Python-signed vectors through `HashSigAccountHarness.validateSignature` (the exact code
 `validateUserOp` runs), with the verifier inherited and with a separately deployed `LeanSphincs`. The
-DKIM email verifier is a mock, so the `request` figures exclude the STARK verifier. Projections are
-printed separately and labelled as such.
+DKIM email verifier is a mock in the module rows, so the `request` figures exclude the STARK verifier.
+The generated 100-bit DKIM verifier (`DkimEmail100Verifier`) is measured on its own, on proofs that
+`mze-prove` (crates/mze-air) makes here with the production profile. Projections are printed
+separately and labelled as such.
 
 Usage (from the repository root, Foundry 1.9+ on PATH):
   python3 scripts/gas_bench.py            # prints a Markdown table
@@ -33,6 +35,7 @@ import random
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -48,11 +51,16 @@ DOMAIN, SELECTOR = "example.com", "s2026"
 # A public test seed for the account's leanSPHINCS key.
 SIGNER_SEED = "0x" + "5a" * 32
 MZE_SIGN = ROOT / "target/release/mze-sign"
+MZE_PROVE = ROOT / "target/release/mze-prove"
+# The production DKIM profile, as committed in contracts/src/verifier/DkimEmail100Verifier.sol.
+DKIM_PROFILE = ["--log-blowup", "7", "--queries", "22", "--max-log-arity", "3", "--log-final-poly", "3",
+                "--query-pow", "24", "--ood-pow", "0", "--batch-pow", "0", "--commit-pow", "0",
+                "--proofs", "2", "--seed", "42", "--contract-name", "DkimEmail100Verifier"]
 
 # Projections (not measured here). See docs/gas.md for sources.
 PROJECTED = {
-    "request_total": "~9.8M charged gas: this module path plus the layout-v2 DKIM verifier, which "
-    "monad-pq-zk measured at 9.5M (100-bit lb7 q22 qp24, 114 KB proof)",
+    "request_total": "this module path plus the DKIM verifier row above; both count the transaction "
+    "base cost, so the sum is an upper estimate",
 }
 
 
@@ -202,7 +210,10 @@ ZERO_ADDR = "0x" + "00" * 20
 
 def bench() -> list[dict]:
     run(["forge", "build"])
-    run(["cargo", "build", "--release", "--quiet", "-p", "mze-sign"], cwd=ROOT)
+    run(["cargo", "build", "--release", "--quiet", "-p", "mze-sign", "-p", "mze-air"], cwd=ROOT)
+    proofs = tempfile.TemporaryDirectory()
+    run([str(MZE_PROVE), *DKIM_PROFILE, "--out-dir", proofs.name, "--sol-out", f"{proofs.name}/verifier.sol"], cwd=ROOT)
+    fixture = json.loads((Path(proofs.name) / "fixture.json").read_text())
     rng = random.Random(2026)
     vectors = json.loads((CONTRACTS / "test/fixtures/lean-sphincs-vectors.json").read_text())["vectors"]
     with anvil() as url:
@@ -229,6 +240,14 @@ def bench() -> list[dict]:
         c.send("LeanSphincs.verify alone (standalone, reference)", standalone,
                "verify(bytes32,bytes32,bytes32,bytes32,bytes)", vectors[0]["P"], vectors[0]["root"],
                vectors[0]["m0"], vectors[0]["m1"], vectors[0]["sig"], trace=True)
+
+        # The real DKIM verifier on production-profile proofs of the two end-to-end test emails.
+        verifier = c.deploy("deploy DkimEmail100Verifier (100-bit DKIM verifier)",
+                            "src/verifier/DkimEmail100Verifier.sol:DkimEmail100Verifier")
+        for k, p in enumerate(fixture["proofs"]):
+            proof = "0x" + (Path(proofs.name) / p["file"]).read_bytes().hex()
+            c.send(f"DkimEmail100Verifier.verify (end-to-end test email {k})", verifier,
+                   "verify(uint32[],bytes)", "[" + ",".join(map(str, p["public_inputs"])) + "]", proof)
 
         # Registry.
         m1, m2 = fake_modulus(rng), fake_modulus(rng)

@@ -13,8 +13,10 @@ upstream's Python signer byte for byte), and the account's implementation
 verifies them with its inherited `LeanSphincs`. The placement rows run
 upstream's Python-signed vectors through `HashSigAccountHarness.validateSignature`,
 the exact code `validateUserOp` runs, with the verifier inherited and with a
-separately deployed `LeanSphincs`. The DKIM verifier is a **mock**
-(`contracts/test/mocks`), so the `request` rows exclude the STARK verifier.
+separately deployed `LeanSphincs`. In the module rows the DKIM verifier is a
+**mock** (`contracts/test/mocks`), so the `request` rows exclude the STARK
+verifier; the real `DkimEmail100Verifier` is measured on its own, on proofs
+that `mze-prove` makes during the run.
 The EntryPoint is a minimal stub that validates and executes one operation;
 a real EntryPoint adds its own overhead.
 
@@ -39,6 +41,9 @@ cold account access).
 | account: leanSPHINCS check, real signature (standalone verifier, python_key0_0) | 5,828 | 249,980 | 249,980 | 105,317 | 95,575 |
 | account: leanSPHINCS check, real signature (standalone verifier, python_key0_1) | 5,828 | 249,980 | 249,980 | 105,355 | 95,613 |
 | LeanSphincs.verify alone (standalone, reference) | 5,860 | 250,300 | 250,300 | 85,475 |  |
+| deploy DkimEmail100Verifier (100-bit DKIM verifier) |  | 18,766,167 |  |  |  |
+| DkimEmail100Verifier.verify (end-to-end test email 0) | 125,796 | 8,559,171 | 4,777,830 |  |  |
+| DkimEmail100Verifier.verify (end-to-end test email 1) | 126,820 | 8,580,857 | 4,818,790 |  |  |
 | registry: proposeKey (stores a new 2048-bit modulus) | 516 | 201,511 | 34,560 |  |  |
 | registry: activateKey (after timelock) | 36 | 60,775 | 22,440 |  |  |
 | registry: storeKey (account-chosen modulus) | 324 | 140,469 | 32,070 |  |  |
@@ -102,19 +107,36 @@ signing meet it. Spreading key generation over workers would take roughly
 parallel key generation, median of 10 including process start): key
 generation 13.2 ms, about 7.0 ms per signature.
 
-## DKIM proof verification (measured in `monad-pq-zk`, not here)
+## DKIM proof verification
 
-The layout-v2 DKIM statement's verifier, measured in `monad-pq-zk` on top of
-integration `b04f8c5` (charged gas on `anvil --network monad`; proving on an
-Apple M3 Max):
+`DkimEmail100Verifier` (`crates/mze-air`, layout v2, 100 proven bits, built
+on `monad-pq-zk` tag `dkim-pin-7b1f260`) verifies one proof per call; the
+two `verify` rows in the table above are its proofs of `mze-dkim`'s two
+end-to-end test emails. Per FRI profile, the largest charged gas over 3
+independent proofs, measured the same way (Foundry 1.9.0, this repository's
+compiler settings), and native proving with `mze-prove --features parallel`
+on an Apple M3 Max (median of 3, peak RSS over all runs):
 
-| configuration (100-bit) | proof | charged gas | proving time | prover RSS |
-|---|---:|---:|---:|---:|
-| `lb7 q22 qp24` | 114 KB | 9.5M | 1.8 s (16 threads) | 7.8 GiB |
-| `lb3 q52` | 198 KB | 13.9M | 0.39 s | 0.54 GiB |
+| profile | proof | charged gas | proving, 16 threads | 1 thread | prover RSS |
+|---|---:|---:|---:|---:|---:|
+| 100-bit `lb7 q22 qp24` (production) | 117.7 KB | 8,580,857 | 1.56 s | 10.6 s | 0.33 GiB |
+| 100-bit `lb6 q26 qp23` | 128.8 KB | 9,165,076 | 0.93 s | 6.5 s | 0.34 GiB |
+| 100-bit `lb3 q52 qp23` | 200.8 KB | 12,943,910 | 0.49 s | 3.7 s | 0.28 GiB |
+| 128-bit `lb7 q30` | 152.8 KB | 10,057,977 | 2.80 s | 22.8 s | 0.34 GiB |
+| 128-bit `lb6 q38` | 180.1 KB | 11,356,098 | 0.92 s | 6.4 s | 0.34 GiB |
 
-The layout-v1 verifier, with the commitment and nullifier in Rescue-24,
-measured 11.2M.
+- **Runtime** 85,706 bytes for every profile, under Monad's 128 KiB limit.
+  Deploying the production verifier costs 18.8M charged gas, once.
+- **Compiler settings.** With 1,000,000 optimizer runs instead of 10,000 the
+  production row measures 8,573,364 (−7.5k, −0.09%) with an 88,339-byte
+  runtime; the repository keeps 10,000.
+- **Browser.** `monad-pq-zk` measured the same AIR in Chrome 159 on the same
+  machine (wasm32 with SIMD, 4 Web Workers): 13.9 s for the production
+  profile, above the 10 s desktop target, so it is a server-side option;
+  9.3 s for `lb6 q26` and 6.4 s for `lb3 q52`. No mobile device was tested.
+- **Before.** The layout-v1 verifier, with the commitment and nullifier in
+  Rescue-24, measured 11.2M in `monad-pq-zk`; layout v2 before
+  program-mode constraint evaluation measured 9.5M there.
 
 ## Projected (not measured)
 
@@ -123,9 +145,9 @@ repository. Adding the two measurements gives a projection:
 
 | operation | measured part (mock DKIM verifier) | projected total |
 |---|---:|---:|
-| email `request` (enrol or recover) | 332k | ≈ 9.8M |
+| email `request` (enrol or recover) | 332k | ≈ 8.9M |
 
-The total adds the verifier's measured 9.5M (`lb7 q22 qp24`) to the
+The total adds the verifier's measured 8.58M (production profile) to the
 measured module path, so it counts the transaction base cost twice; it is an
 upper estimate.
 
