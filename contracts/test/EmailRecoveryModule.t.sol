@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.30;
 
-import {PublicInputs} from "monad-pq-zk/stark/PublicInputs.sol";
 import {IStarkVerifier} from "monad-pq-zk/interfaces/IStarkVerifier.sol";
 
 import {DkimKeyRegistry} from "../src/DkimKeyRegistry.sol";
@@ -101,7 +100,7 @@ contract EmailRecoveryModuleTest is Base {
         HashSigAccount account = newAccount(KEY0, "double");
         submit(email(account, KEY1));
         Email memory e2 = email(account, KEY2);
-        e2.nullifier = PublicInputs.reduce(keccak256("other email"));
+        e2.nullifier = (keccak256("other email"));
         submitReverts(e2, EmailRecoveryModule.RequestPending.selector);
     }
 
@@ -155,7 +154,7 @@ contract EmailRecoveryModuleTest is Base {
         submit(e);
         exec(account, KEY0, address(module), abi.encodeCall(EmailRecoveryModule.veto, ()));
         // A different email written for the consumed nonce.
-        e.nullifier = PublicInputs.reduce(keccak256("second email, same nonce"));
+        e.nullifier = (keccak256("second email, same nonce"));
         submitReverts(e, IStarkVerifier.InvalidProof.selector);
     }
 
@@ -199,7 +198,7 @@ contract EmailRecoveryModuleTest is Base {
     function test_WrongCommitmentReverts() public {
         HashSigAccount account = newAccount(KEY0, "commit");
         Email memory e = email(account, KEY1);
-        e.commitment = PublicInputs.reduce(keccak256("mallory@example.com"));
+        e.commitment = (keccak256("mallory@example.com"));
         submitReverts(e, IStarkVerifier.InvalidProof.selector);
     }
 
@@ -222,13 +221,14 @@ contract EmailRecoveryModuleTest is Base {
         submitReverts(e, EmailRecoveryModule.ModuleNotEnabled.selector);
     }
 
-    function test_NonCanonicalNullifierReverts() public {
-        HashSigAccount account = newAccount(KEY0, "canon");
+    function test_WrongNullifierReverts() public {
+        HashSigAccount account = newAccount(KEY0, "nullifier");
         Email memory e = email(account, KEY1);
-        e.nullifier = bytes32(type(uint256).max);
+        bytes memory proof = prove(e);
         EmailRecoveryModule.Request memory r = requestOf(e);
-        vm.expectRevert(PublicInputs.NonCanonicalDigest.selector);
-        module.request(r, hex"");
+        r.nullifier = bytes32(type(uint256).max);
+        vm.expectRevert(IStarkVerifier.InvalidProof.selector);
+        module.request(r, proof);
     }
 
     function test_NonCanonicalDomainReverts() public {
@@ -242,8 +242,8 @@ contract EmailRecoveryModuleTest is Base {
     function test_ConfigureRejectsBadDelayAndCommitment() public {
         vm.expectRevert(EmailRecoveryModule.InvalidDelay.selector);
         module.configure(commitment, 1 hours);
-        vm.expectRevert(PublicInputs.NonCanonicalDigest.selector);
-        module.configure(bytes32(type(uint256).max), 2 days);
+        vm.expectRevert(EmailRecoveryModule.ZeroCommitment.selector);
+        module.configure(bytes32(0), 2 days);
     }
 
     function test_LayoutMismatchRejected() public {

@@ -94,8 +94,8 @@ fn relaxed_email(k: &RsaPrivateKey, body: &str, extra_tags: &str) -> Vec<u8> {
     eml.into_bytes()
 }
 
-fn salt() -> monad_pq_prover::rescue24::Digest {
-    statement::salt_from_bytes([7; 32])
+fn salt() -> statement::Salt {
+    [7; 32]
 }
 
 #[test]
@@ -139,6 +139,24 @@ fn relaxed_email_verifies_and_builds_witness() {
     // Modulus limbs reproduce the key.
     assert_eq!(n.to_bytes_be(), k.n().to_bytes_be());
 
+    // Commitment and nullifier, recomputed from their documented preimages.
+    let mut commit_pre = b"MZEC\x00\x00\x00\x02".to_vec();
+    commit_pre.extend_from_slice(&salt());
+    commit_pre.push(17);
+    commit_pre.extend_from_slice(b"alice@example.com");
+    commit_pre.resize(4 + 4 + 32 + 1 + 120, 0);
+    assert_eq!(
+        w.commitment,
+        format!("0x{}", hex::encode(Sha256::digest(&commit_pre)))
+    );
+    let mut null_pre = b"MZEN\x00\x00\x00\x02".to_vec();
+    null_pre.extend_from_slice(&salt());
+    null_pre.extend_from_slice(&Sha256::digest(&w.header_input));
+    assert_eq!(
+        w.nullifier,
+        format!("0x{}", hex::encode(Sha256::digest(&null_pre)))
+    );
+
     write_or_check_fixture(&k, &w);
 }
 
@@ -171,6 +189,40 @@ fn simple_canonicalization_verifies() {
     let w = witness::build(eml.as_bytes(), &dns_record(&k), DOMAIN, SELECTOR, &salt()).unwrap();
     assert!(w.body_hash_ok);
     assert_eq!(w.from_address, "alice@example.com");
+}
+
+#[test]
+fn rejects_headers_over_the_circuit_cap() {
+    let k = key();
+    let cmd = command().text();
+    let bh = STANDARD.encode(Sha256::digest(b"\r\n"));
+    let dkim_prefix = format!(
+        "DKIM-Signature: v=1; a=rsa-sha256; c=simple/simple; d={DOMAIN}; s={SELECTOR}; h=from:subject:x-pad; bh={bh}; b="
+    );
+    let from = "From: alice@example.com\r\n";
+    let subject = format!("Subject: {cmd}\r\n");
+    let build = |pad_len: usize| {
+        let pad = format!("X-Pad: {}\r\n", "a".repeat(pad_len));
+        let input = format!("{from}{subject}{pad}{dkim_prefix}");
+        let b = sign(&k, input.as_bytes());
+        let eml = format!("{dkim_prefix}{b}\r\n{from}{subject}{pad}\r\n");
+        (
+            input.len(),
+            witness::build(eml.as_bytes(), &dns_record(&k), DOMAIN, SELECTOR, &salt()),
+        )
+    };
+    let base = build(0).0;
+    let (len, ok) = build(statement::MAX_HEADER_BYTES - base);
+    assert_eq!(len, statement::MAX_HEADER_BYTES);
+    assert!(ok.is_ok());
+    let (len, err) = build(statement::MAX_HEADER_BYTES - base + 1);
+    assert_eq!(
+        err.unwrap_err(),
+        Error::HeaderTooLong {
+            len,
+            max: statement::MAX_HEADER_BYTES
+        }
+    );
 }
 
 // ---------------------------------------------------------------- policy
@@ -280,6 +332,9 @@ fn write_or_check_fixture(k: &RsaPrivateKey, w: &witness::DkimWitness) {
         "modulus": format!("0x{}", hex::encode(modulus)),
         "domain": DOMAIN,
         "selector": SELECTOR,
+        "salt": format!("0x{}", hex::encode(salt())),
+        "fromAddress": w.from_address,
+        "headerDigest": format!("0x{}", hex::encode(&w.header_digest)),
         "commitment": w.commitment,
         "nullifier": w.nullifier,
         "newKey": format!("0x{}", hex::encode(cmd.new_key)),

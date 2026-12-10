@@ -34,6 +34,8 @@ pub enum Error {
     BodyHash,
     #[error("RSA signature does not verify")]
     BadSignature,
+    #[error("signed headers are {len} bytes; the circuit accepts at most {max}")]
+    HeaderTooLong { len: usize, max: usize },
     #[error("statement input out of range: {0}")]
     Statement(&'static str),
 }

@@ -1,9 +1,6 @@
 //! The statement's public values: email commitment, nullifier, Subject command and the
 //! `uint32[]` public-input vector. Mirrors `contracts/src/lib/DkimPublicInputs.sol`.
 
-use monad_pq_prover::F;
-use monad_pq_prover::rescue24::{self, D, Digest, DomainTag, P_U32};
-use p3_field::{PrimeCharacteristicRing, PrimeField32};
 use sha2::{Digest as _, Sha256};
 
 use crate::dns::MODULUS_BYTES;
@@ -11,89 +8,93 @@ use crate::{Error, Result, rsa};
 
 pub const MAX_NAME_BYTES: usize = 63;
 pub const NAME_ELEMS: usize = 21;
-/// Longest From address the commitment absorbs (5 blocks of 24 bytes).
+/// Longest From address the commitment absorbs.
 pub const MAX_ADDRESS_BYTES: usize = 120;
-const BLOCK_BYTES: usize = 24;
-const ADDRESS_BLOCKS: usize = MAX_ADDRESS_BYTES / BLOCK_BYTES;
-const SIGNATURE_BLOCKS: usize = MODULUS_BYTES.div_ceil(BLOCK_BYTES);
+/// SHA-256 blocks the circuit has for the Subject value `S` and the signed headers `H` together.
+pub const SUBJECT_AND_HEADER_BLOCKS: usize = 40;
+/// Longest Subject value that fits in 4 SHA-256 blocks. Every command with chain id, nonce and
+/// expiry of 29 decimal digits in total or fewer is this short (the fixed text is 218 bytes).
+pub const MAX_SUBJECT_BYTES_4_BLOCKS: usize = 4 * 64 - 9;
+/// Largest `H` for a Subject of at most 4 blocks: 36 blocks.
+pub const MAX_HEADER_BYTES: usize = max_header_bytes(MAX_SUBJECT_BYTES_4_BLOCKS);
+
+/// SHA-256 compression blocks for a message of `len` bytes (padding needs at least 9 bytes).
+pub const fn sha256_blocks(len: usize) -> usize {
+    (len + 9).div_ceil(64)
+}
+
+/// Largest `H` the circuit accepts next to a Subject value of `subject_len` bytes.
+pub const fn max_header_bytes(subject_len: usize) -> usize {
+    let s = sha256_blocks(subject_len);
+    if s >= SUBJECT_AND_HEADER_BLOCKS {
+        0
+    } else {
+        (SUBJECT_AND_HEADER_BLOCKS - s) * 64 - 9
+    }
+}
 
 pub const OFF_MODULUS: usize = 0;
 pub const OFF_DOMAIN_LEN: usize = 187;
 pub const OFF_SELECTOR_LEN: usize = 209;
 pub const OFF_COMMITMENT: usize = 231;
-pub const OFF_COMMAND_HASH: usize = 239;
-pub const OFF_NULLIFIER: usize = 255;
-pub const COUNT: usize = 263;
+pub const OFF_COMMAND_HASH: usize = 247;
+pub const OFF_NULLIFIER: usize = 263;
+pub const COUNT: usize = 279;
 
-/// Rescue-24 capacity domain tags ("EMC" commitment, "EMN" nullifier).
-pub const TAG_COMMIT_LEN: DomainTag = DomainTag::from_const(0x454d_4301);
-pub const TAG_COMMIT_ABSORB: DomainTag = DomainTag::from_const(0x454d_4302);
-pub const TAG_NULLIFIER_INIT: DomainTag = DomainTag::from_const(0x454d_4e01);
-pub const TAG_NULLIFIER_ABSORB: DomainTag = DomainTag::from_const(0x454d_4e02);
+/// Version, written as a 4-byte big-endian word after each prefix so that the salt and header
+/// digest start on 32-bit word boundaries of the SHA-256 message schedule.
+pub const VERSION: u32 = 2;
+/// Commitment prefix, ASCII "MZEC".
+pub const PREFIX_COMMIT: [u8; 4] = *b"MZEC";
+/// Nullifier prefix, ASCII "MZEN".
+pub const PREFIX_NULLIFIER: [u8; 4] = *b"MZEN";
 
-/// Packs up to 24 bytes as 8 big-endian 3-byte field elements, zero padded.
-fn block(bytes: &[u8]) -> Digest {
-    debug_assert!(bytes.len() <= BLOCK_BYTES);
-    core::array::from_fn(|k| {
-        let v = (0..3).fold(0u32, |acc, j| {
-            (acc << 8) | *bytes.get(3 * k + j).unwrap_or(&0) as u32
-        });
-        F::from_u32(v)
-    })
-}
+pub type Salt = [u8; 32];
 
-/// A salt from 32 random bytes: each big-endian 4-byte lane reduced mod p (about 248 bits).
-pub fn salt_from_bytes(seed: [u8; 32]) -> Digest {
-    core::array::from_fn(|i| {
-        F::from_u32(u32::from_be_bytes(seed[4 * i..4 * i + 4].try_into().unwrap()) % P_U32)
-    })
-}
-
-/// `EmailCommit(salt, address)`: the address (lowercased) is absorbed as 5 fixed blocks of 24 bytes.
+/// `EmailCommit(salt, address)` over a fixed 161-byte preimage (3 SHA-256 blocks):
 ///
 /// ```text
-/// h = C(salt, [len, 0, ..., 0], TAG_COMMIT_LEN)
-/// h = C(h, block_i, TAG_COMMIT_ABSORB)   for i in 0..5
+/// SHA-256("MZEC" || 00000002 || salt[32] || len[1] || lowercase(address) zero padded to 120)
 /// ```
-pub fn email_commitment(salt: &Digest, address: &str) -> Result<Digest> {
+pub fn email_commitment(salt: &Salt, address: &str) -> Result<[u8; 32]> {
     let addr = address.to_ascii_lowercase();
     let bytes = addr.as_bytes();
     if bytes.is_empty() || bytes.len() > MAX_ADDRESS_BYTES {
         return Err(Error::Statement("address length"));
     }
-    let mut len_block = [F::ZERO; D];
-    len_block[0] = F::from_u32(bytes.len() as u32);
-    let mut h = rescue24::compress(salt, &len_block, TAG_COMMIT_LEN);
     let mut padded = [0u8; MAX_ADDRESS_BYTES];
     padded[..bytes.len()].copy_from_slice(bytes);
-    for i in 0..ADDRESS_BLOCKS {
-        h = rescue24::compress(
-            &h,
-            &block(&padded[i * BLOCK_BYTES..(i + 1) * BLOCK_BYTES]),
-            TAG_COMMIT_ABSORB,
-        );
-    }
-    Ok(h)
+    Ok(Sha256::new()
+        .chain_update(PREFIX_COMMIT)
+        .chain_update(VERSION.to_be_bytes())
+        .chain_update(salt)
+        .chain_update([bytes.len() as u8])
+        .chain_update(padded)
+        .finalize()
+        .into())
 }
 
-/// `EmailNullifier(salt, signature)`: the 256-byte RSA signature, zero padded to 11 blocks of 24 bytes.
+/// `EmailNullifier(salt, SHA-256(H))` over a fixed 72-byte preimage (2 SHA-256 blocks):
 ///
 /// ```text
-/// h = C(salt, 0, TAG_NULLIFIER_INIT)
-/// h = C(h, block_i, TAG_NULLIFIER_ABSORB)   for i in 0..11
+/// SHA-256("MZEN" || 00000002 || salt[32] || SHA-256(H))
 /// ```
-pub fn nullifier(salt: &Digest, signature: &[u8; MODULUS_BYTES]) -> Digest {
-    let mut h = rescue24::compress(salt, &[F::ZERO; D], TAG_NULLIFIER_INIT);
-    let mut padded = [0u8; SIGNATURE_BLOCKS * BLOCK_BYTES];
-    padded[..MODULUS_BYTES].copy_from_slice(signature);
-    for i in 0..SIGNATURE_BLOCKS {
-        h = rescue24::compress(
-            &h,
-            &block(&padded[i * BLOCK_BYTES..(i + 1) * BLOCK_BYTES]),
-            TAG_NULLIFIER_ABSORB,
-        );
-    }
-    h
+///
+/// `SHA-256(H)` is the digest the RSA signature signs. PKCS#1 v1.5 is deterministic and `H`
+/// contains `d=`, `s=` and `bh=`, so one signed header set gives one nullifier per salt.
+pub fn nullifier(salt: &Salt, header_digest: &[u8; 32]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(PREFIX_NULLIFIER)
+        .chain_update(VERSION.to_be_bytes())
+        .chain_update(salt)
+        .chain_update(header_digest)
+        .finalize()
+        .into()
+}
+
+/// A digest as 16 limbs of 16 bits: limb `i` is big-endian `bytes[2i..2i+2]`.
+pub fn hash_limbs(h: &[u8; 32]) -> impl Iterator<Item = u32> + '_ {
+    h.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]]) as u32)
 }
 
 /// Fields bound by the Subject command.
@@ -166,9 +167,9 @@ pub struct Statement {
     pub modulus: [u8; MODULUS_BYTES],
     pub domain: String,
     pub selector: String,
-    pub commitment: Digest,
+    pub commitment: [u8; 32],
     pub command_hash: [u8; 32],
-    pub nullifier: Digest,
+    pub nullifier: [u8; 32],
 }
 
 fn check_name(name: &str) -> Result<()> {
@@ -185,7 +186,7 @@ fn check_name(name: &str) -> Result<()> {
 }
 
 impl Statement {
-    /// The 263-element public-input vector (layout v1).
+    /// The 279-element public-input vector (layout v2).
     pub fn public_inputs(&self) -> Result<Vec<u32>> {
         check_name(&self.domain)?;
         check_name(&self.selector)?;
@@ -202,21 +203,17 @@ impl Statement {
                 }));
             }
         }
-        out.extend(self.commitment.iter().map(|x| x.as_canonical_u32()));
-        out.extend(
-            self.command_hash
-                .chunks(2)
-                .map(|c| u16::from_be_bytes([c[0], c[1]]) as u32),
-        );
-        out.extend(self.nullifier.iter().map(|x| x.as_canonical_u32()));
+        out.extend(hash_limbs(&self.commitment));
+        out.extend(hash_limbs(&self.command_hash));
+        out.extend(hash_limbs(&self.nullifier));
         debug_assert_eq!(out.len(), COUNT);
         Ok(out)
     }
 }
 
 /// `bytes32` form of a digest, as the contracts store it.
-pub fn digest_hex(d: &Digest) -> String {
-    format!("0x{}", hex::encode(rescue24::encode_digest(d)))
+pub fn digest_hex(d: &[u8; 32]) -> String {
+    format!("0x{}", hex::encode(d))
 }
 
 mod hex_bytes {
@@ -259,12 +256,59 @@ mod tests {
 
     #[test]
     fn commitment_depends_on_salt_and_lowercases() {
-        let s1 = salt_from_bytes([1; 32]);
-        let s2 = salt_from_bytes([2; 32]);
+        let (s1, s2) = ([1; 32], [2; 32]);
         let a = email_commitment(&s1, "Alice@Example.com").unwrap();
         assert_eq!(a, email_commitment(&s1, "alice@example.com").unwrap());
         assert_ne!(a, email_commitment(&s2, "alice@example.com").unwrap());
         assert_ne!(a, email_commitment(&s1, "alice@example.co").unwrap());
         assert!(email_commitment(&s1, &"a".repeat(121)).is_err());
+        assert!(email_commitment(&s1, "").is_err());
+    }
+
+    #[test]
+    fn preimages_fill_the_documented_blocks() {
+        assert_eq!(sha256_blocks(4 + 4 + 32 + 1 + MAX_ADDRESS_BYTES), 3);
+        assert_eq!(sha256_blocks(4 + 4 + 32 + 32), 2);
+        assert_eq!(sha256_blocks(55), 1);
+        assert_eq!(sha256_blocks(56), 2);
+        assert_eq!(MAX_HEADER_BYTES, 2295);
+        assert_eq!(max_header_bytes(55), 2487);
+        assert_eq!(max_header_bytes(64 * 40), 0);
+        // Fixed command text is 218 bytes; typical chain id, nonce and expiry keep it in 4 blocks.
+        let c = Command {
+            new_key: [0; 32],
+            account: [0; 20],
+            chain_id: 143,
+            nonce: 1,
+            expiry: 1_900_000_000,
+            module: [0; 20],
+        };
+        assert_eq!(c.text().len(), 218 + 3 + 1 + 10);
+        assert!(c.text().len() <= MAX_SUBJECT_BYTES_4_BLOCKS);
+    }
+
+    #[test]
+    fn commitment_and_nullifier_are_domain_separated() {
+        let salt = [9; 32];
+        let c = email_commitment(&salt, "a@b").unwrap();
+        let n = nullifier(&salt, &[0; 32]);
+        assert_ne!(c, n);
+        let mut expected = Sha256::new();
+        expected.update(b"MZEN\x00\x00\x00\x02");
+        expected.update(salt);
+        expected.update([0u8; 32]);
+        assert_eq!(n, <[u8; 32]>::from(expected.finalize()));
+    }
+
+    #[test]
+    fn limbs_are_msb_first() {
+        let mut h = [0u8; 32];
+        h[0] = 0x12;
+        h[1] = 0x34;
+        h[31] = 0xff;
+        let l: Vec<u32> = hash_limbs(&h).collect();
+        assert_eq!(l.len(), 16);
+        assert_eq!(l[0], 0x1234);
+        assert_eq!(l[15], 0x00ff);
     }
 }

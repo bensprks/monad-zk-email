@@ -88,7 +88,7 @@ in DNS for a while, sometimes for years. Governance must:
 
 | attack | stopped by |
 |---|---|
-| same email, same account, again | nullifier (derived from the DKIM signature) and nonce |
+| same email, same account, again | nullifier (derived from the signed-header digest) and nonce |
 | same email after a veto | nullifier |
 | a second email written for a nonce already used | nonce: the module advances it on every request and every `configure` |
 | email for account A used for account B | account in the command |
@@ -98,9 +98,10 @@ in DNS for a while, sometimes for years. Governance must:
 
 ## Privacy
 
-- The From address is public only as a salted Rescue-24 commitment. The salt
-  must be high-entropy and secret; a guessable salt lets anyone test candidate
-  addresses.
+- The From address is public only as a salted SHA-256 commitment. The salt
+  (32 random bytes) must be secret; a guessable salt lets anyone test
+  candidate addresses. The nullifier uses the same salt, so it does not link
+  the email to the account for someone who holds the email but not the salt.
 - The DKIM domain and selector are public, so observers learn the owner's
   mail provider.
 - The mail provider, the recipient inbox and any relay that sees the email

@@ -7,8 +7,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-monad-pq-prover.workspace = true
-p3-field.workspace = true
 base64.workspace = true
 hex.workspace = true
 num-bigint.workspace = true
@@ -16,7 +14,6 @@ num-traits.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-rand_chacha = "0.3"
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -2,11 +2,11 @@
 //!
 //! Verifies a raw email under a DKIM key record (the TXT value at
 //! `<selector>._domainkey.<domain>`) and prints the prover witness as JSON.
-//! `salt-hex` is the 32-byte seed of the owner's commitment salt.
+//! `salt-hex` is the owner's 32-byte secret salt (shared by the commitment and nullifier).
 
 use std::process::ExitCode;
 
-use mze_dkim::{statement, witness};
+use mze_dkim::witness;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -21,8 +21,7 @@ fn main() -> ExitCode {
             .ok()
             .and_then(|v| v.try_into().ok())
             .ok_or("salt-hex must be 32 bytes of hex")?;
-        let salt = statement::salt_from_bytes(seed);
-        let w = witness::build(&eml, txt.trim(), &args[3], &args[4], &salt)
+        let w = witness::build(&eml, txt.trim(), &args[3], &args[4], &seed)
             .map_err(|e| e.to_string())?;
         serde_json::to_string_pretty(&w).map_err(|e| e.to_string())
     };

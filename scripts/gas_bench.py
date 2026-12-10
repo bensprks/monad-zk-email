@@ -34,11 +34,10 @@ DEV_ADDR = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
 GOV_DELAY = 3600
 RECOVERY_DELAY = 86400
 DOMAIN, SELECTOR = "example.com", "s2026"
-P = 0x7F000001
 
-# Projections (not measured here). Source: monad-pq-zk v0.2.0 planning figures.
+# Projections (not measured here). See docs/gas.md for sources.
 PROJECTED = {
-    "dkim_verify": "4.5M-6M charged gas (100-bit; proof ~90-110 KB of calldata)",
+    "dkim_verify": "~9.5M charged gas, layout v2 (100-bit; proof ~114-116 KB of calldata)",
     "wots_verify": "117k-122k gas per WOTS+C/XMSS signature check",
 }
 
@@ -138,8 +137,8 @@ def fake_modulus(rng: random.Random) -> str:
     return "0x" + n.to_bytes(256, "big").hex()
 
 
-def canonical_digest(rng: random.Random) -> str:
-    return "0x" + "".join(f"{rng.randrange(P):08x}" for _ in range(8))
+def rand32(rng: random.Random) -> str:
+    return "0x" + rng.getrandbits(256).to_bytes(32, "big").hex()
 
 
 USEROP = "(address,uint256,bytes,bytes,bytes32,uint256,bytes32,bytes,bytes)"
@@ -174,7 +173,7 @@ def bench() -> list[dict]:
         pointer = c.call(registry, "resolve(address,bytes32)(bytes32,address)", DEV_ADDR, slot).split()[1]
 
         # Account with no key yet (enrolment by email).
-        commitment = canonical_digest(rng)
+        commitment = rand32(rng)
         init = run(["cast", "calldata", "configure(bytes32,uint64)", commitment, str(RECOVERY_DELAY)])
         c.send("factory: createAccount (clone + initialize + configure)", factory,
                "createAccount(bytes32,address,bytes,bytes32)", ZERO32, module, init, ZERO32)
@@ -182,7 +181,7 @@ def bench() -> list[dict]:
 
         def request(label: str, new_key: str):
             nonce = c.call(module, "configOf(address)((bytes32,uint64,uint64))", account).strip("()").split(", ")[2]
-            req = f"({account},0x{DOMAIN.encode().hex()},0x{SELECTOR.encode().hex()},{new_key},{c.now() + 7 * 86400},{canonical_digest(rng)})"
+            req = f"({account},0x{DOMAIN.encode().hex()},0x{SELECTOR.encode().hex()},{new_key},{c.now() + 7 * 86400},{rand32(rng)})"
             inputs = json.loads(c.call(module, f"publicInputs({REQUEST},bytes32,uint64,address)(uint32[])", req,
                                        commitment, nonce, pointer, "--json"))[0]
             proof = c.call(dkim, "proofFor(uint32[])(bytes)", "[" + ",".join(map(str, inputs)) + "]")

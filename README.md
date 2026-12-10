@@ -24,7 +24,7 @@ Verifiers come from [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk)
 |---|---|
 | [`contracts`](contracts) | Foundry, Monad network. `HashSigAccount` (ERC-4337), `HashSigAccountFactory`, `EmailRecoveryModule`, `DkimKeyRegistry`, `DkimPublicInputs`. |
 | [`crates/mze-dkim`](crates/mze-dkim) | Rust: `.eml` parsing, DKIM relaxed/simple canonicalization, native verification, and the prover witness and public inputs from a raw email and its DNS key record. CLI: `mze-witness`. |
-| [`packages/sdk`](packages/sdk) | TypeScript: the Subject command, a `mailto:` link, the public-input encoding. |
+| [`packages/sdk`](packages/sdk) | TypeScript: the Subject command, a `mailto:` link, the email commitment and nullifier, the public-input encoding. |
 | [`docs`](docs) | Design, threat model, DKIM pitfalls, public-input layout, gas. |
 | [`scripts/gas_bench.py`](scripts/gas_bench.py) | Charged gas on `anvil --network monad`. |
 
@@ -39,6 +39,10 @@ Verifiers come from [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk)
    account's commitment, and that its Subject is exactly that command.
 4. Anyone submits the proof. After the account's delay (1–90 days) anyone
    executes it, unless the current key vetoed it.
+
+Hashes: Keccak-256, SHA-256, or `monad-pq-zk`'s Rescue-24 for long-lived
+state; proof commitments and transcripts are Keccak-256. The commitment and
+nullifier are SHA-256, which the DKIM circuit already computes.
 
 Details: [design](docs/design.md) · [threat model](docs/threat-model.md) ·
 [DKIM pitfalls](docs/dkim-pitfalls.md) · [public inputs](docs/public-inputs.md) ·

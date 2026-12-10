@@ -1,12 +1,11 @@
 //! Everything the DKIM email prover needs, built from a raw `.eml` and the DNS key record.
 
-use monad_pq_prover::rescue24::Digest;
 use num_bigint::BigUint;
 use serde::Serialize;
 
 use crate::dns::{self, MODULUS_BYTES};
 use crate::rsa::{self, MulModStep};
-use crate::statement::{self, Command, Statement};
+use crate::statement::{self, Command, Salt, Statement};
 use crate::verify::{self, Span, Verified};
 use crate::{Error, Result, mail};
 
@@ -49,11 +48,19 @@ pub fn build(
     dns_txt: &str,
     domain: &str,
     selector: &str,
-    salt: &Digest,
+    salt: &Salt,
 ) -> Result<DkimWitness> {
     let key = dns::parse_key_record(dns_txt)?;
     let msg = mail::parse(eml)?;
     let v: Verified = verify::verify(&msg, &key, domain, selector)?;
+    // The circuit's SHA-256 rows hold the Subject value and the signed headers together.
+    let max = statement::max_header_bytes(v.subject.len());
+    if v.header_input.len() > max {
+        return Err(Error::HeaderTooLong {
+            len: v.header_input.len(),
+            max,
+        });
+    }
     let command = Command::parse(&v.subject)
         .ok_or(Error::Policy("Subject is not a monad-zk-email command"))?;
 
@@ -64,7 +71,7 @@ pub fn build(
         .try_into()
         .map_err(|_| Error::Signature("b length"))?;
     let commitment = statement::email_commitment(salt, &v.from_address)?;
-    let nullifier = statement::nullifier(salt, &signature);
+    let nullifier = statement::nullifier(salt, &v.header_digest);
     let st = Statement {
         modulus: key.modulus_bytes(),
         domain: v.signature.domain.clone(),

@@ -29,7 +29,7 @@ the signature.
 ## Canonicalization
 
 - **Relaxed vs simple.** `c=header/body`. Relaxed lowercases names, unfolds
-  lines and collapses whitespace; simple keeps the bytes. The v1 circuit
+  lines and collapses whitespace; simple keeps the bytes. The circuit
   supports relaxed header canonicalization only, because its fields split
   cleanly on CRLF. The body canonicalization does not matter to the statement.
 - **Folded Subjects.** Long Subjects are folded over several lines. After

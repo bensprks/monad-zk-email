@@ -9,10 +9,9 @@ license = "MIT"
 repository = "https://github.com/bensprks/monad-zk-email"
 
 [workspace.dependencies]
-# Pinned to the monad-pq-zk v0.2.0 release branch until it is tagged.
+# For the proving crate. Pinned to the monad-pq-zk v0.2.0 release branch until it is tagged.
+# mze-dkim itself needs no field arithmetic since layout v2 (SHA-256 commitment and nullifier).
 monad-pq-prover = { git = "https://github.com/bensprks/monad-pq-zk", branch = "release/v0.2.0" }
-# Same Plonky3 revision as monad-pq-prover.
-p3-field = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 base64 = "0.22"
 hex = "0.4"
 num-bigint = "0.4"

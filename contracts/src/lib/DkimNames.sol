@@ -7,7 +7,7 @@ pragma solidity ^0.8.30;
 ///      letters, digits, `-`, `.` and `_`, 1 to `MAX_BYTES` bytes. The registry, the recovery
 ///      module and the circuit all use this form, so one email maps to exactly one registry slot.
 library DkimNames {
-    /// @notice Longest domain or selector the v1 public-input layout carries (21 elements of 3 bytes).
+    /// @notice Longest domain or selector the public-input layout carries (21 elements of 3 bytes).
     uint256 internal constant MAX_BYTES = 63;
 
     error InvalidDkimName();

@@ -1,5 +1,5 @@
 /**
- * Layout v1 of the DKIM statement's `uint32[]` public inputs. Mirrors
+ * Layout v2 of the DKIM statement's `uint32[]` public inputs. Mirrors
  * `contracts/src/lib/DkimPublicInputs.sol` and `crates/mze-dkim/src/statement.rs`; see
  * `docs/public-inputs.md`.
  */
@@ -11,12 +11,15 @@ export const LAYOUT = {
   domain: { offset: 188, count: 21 }, // 3 bytes per element, big-endian, zero padded
   selectorLen: { offset: 209, count: 1 },
   selector: { offset: 210, count: 21 },
-  commitment: { offset: 231, count: 8 }, // Rescue-24 lanes, lane 0 first
-  commandHash: { offset: 239, count: 16 }, // SHA-256 as 16-bit limbs, most significant first
-  nullifier: { offset: 255, count: 8 }, // Rescue-24 lanes, lane 0 first
+  // Each SHA-256 output as 16-bit limbs, most significant first.
+  commitment: { offset: 231, count: 16 },
+  commandHash: { offset: 247, count: 16 },
+  nullifier: { offset: 263, count: 16 },
 } as const;
 
-export const PUBLIC_INPUT_COUNT = 263;
+/** `publicInputLayout()` of a compatible verifier is `keccak256` of this string. */
+export const LAYOUT_NAME = "monad-zk-email.dkim-public-inputs.v2";
+export const PUBLIC_INPUT_COUNT = 279;
 export const KOALABEAR_P = 0x7f000001;
 const NAME_MAX = 63;
 
@@ -24,24 +27,20 @@ export interface Statement {
   modulus: Uint8Array; // 256 bytes, big-endian
   domain: string;
   selector: string;
-  commitment: Hex; // bytes32, every 4-byte lane < p
+  commitment: Hex; // bytes32
   commandHash: Uint8Array; // 32 bytes
-  nullifier: Hex; // bytes32, every 4-byte lane < p
+  nullifier: Hex; // bytes32
 }
 
-function hexBytes(h: Hex, n: number): Uint8Array {
+export function hexBytes(h: Hex, n: number): Uint8Array {
   if (!new RegExp(`^0x[0-9a-fA-F]{${2 * n}}$`).test(h)) throw new Error(`expected ${n} bytes`);
   return Uint8Array.from({ length: n }, (_, i) => parseInt(h.slice(2 + 2 * i, 4 + 2 * i), 16));
 }
 
-function lanes(h: Hex): number[] {
-  const b = hexBytes(h, 32);
-  const view = new DataView(b.buffer);
-  return Array.from({ length: 8 }, (_, i) => {
-    const v = view.getUint32(4 * i);
-    if (v >= KOALABEAR_P) throw new Error("non-canonical digest lane");
-    return v;
-  });
+/** A 32-byte hash as 16 limbs of 16 bits: limb i is big-endian bytes [2i, 2i + 2). */
+export function hashLimbs(h: Uint8Array): number[] {
+  if (h.length !== 32) throw new Error("hash must be 32 bytes");
+  return Array.from({ length: 16 }, (_, i) => (h[2 * i]! << 8) | h[2 * i + 1]!);
 }
 
 function name(s: string): number[] {
@@ -60,14 +59,13 @@ export function modulusLimbs(modulus: Uint8Array): number[] {
 }
 
 export function encodePublicInputs(s: Statement): number[] {
-  if (s.commandHash.length !== 32) throw new Error("commandHash must be 32 bytes");
   const out = [
     ...modulusLimbs(s.modulus),
     ...name(s.domain),
     ...name(s.selector),
-    ...lanes(s.commitment),
-    ...Array.from({ length: 16 }, (_, i) => (s.commandHash[2 * i]! << 8) | s.commandHash[2 * i + 1]!),
-    ...lanes(s.nullifier),
+    ...hashLimbs(hexBytes(s.commitment, 32)),
+    ...hashLimbs(s.commandHash),
+    ...hashLimbs(hexBytes(s.nullifier, 32)),
   ];
   if (out.length !== PUBLIC_INPUT_COUNT) throw new Error("layout length");
   return out;

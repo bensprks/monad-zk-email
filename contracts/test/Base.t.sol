@@ -2,7 +2,6 @@
 pragma solidity ^0.8.30;
 
 import {Test} from "forge-std/Test.sol";
-import {PublicInputs} from "monad-pq-zk/stark/PublicInputs.sol";
 
 import {DkimKeyRegistry} from "../src/DkimKeyRegistry.sol";
 import {EmailRecoveryModule} from "../src/EmailRecoveryModule.sol";
@@ -47,7 +46,7 @@ abstract contract Base is Test {
 
         modulus1 = fakeModulus("key-1");
         modulus2 = fakeModulus("key-2");
-        commitment = PublicInputs.reduce(keccak256("alice@example.com"));
+        commitment = (keccak256("alice@example.com"));
         (slotId,) = registry.proposeKey(DOMAIN, SELECTOR, modulus1);
         vm.warp(vm.getBlockTimestamp() + GOV_DELAY);
         registry.activateKey(slotId);
@@ -153,9 +152,7 @@ abstract contract Base is Test {
             nonce: module.configOf(address(account)).nonce,
             expiry: uint64(vm.getBlockTimestamp() + 7 days),
             module: address(module),
-            nullifier: PublicInputs.reduce(
-                keccak256(abi.encode("sig", address(account), newKey, vm.getBlockTimestamp()))
-            )
+            nullifier: (keccak256(abi.encode("sig", address(account), newKey, vm.getBlockTimestamp())))
         });
     }
 

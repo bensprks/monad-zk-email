@@ -16,7 +16,7 @@ timelocked authority the current key can veto, never the sole authority
 | [`HashSigAccountFactory`](../contracts/src/HashSigAccountFactory.sol) | ERC-1167 clones at CREATE2 addresses that commit to the initial key and recovery setup. |
 | [`EmailRecoveryModule`](../contracts/src/EmailRecoveryModule.sol) | Per account: email commitment, delay, nonce and at most one pending key change. Builds the DKIM statement's public inputs and calls the verifier. |
 | [`DkimKeyRegistry`](../contracts/src/DkimKeyRegistry.sol) | (domain, selector) → RSA-2048 modulus, with timelocked governance, immediate revocation, and per-account pin or override. |
-| [`DkimPublicInputs`](../contracts/src/lib/DkimPublicInputs.sol) | Layout v1 of the statement's public inputs and the Subject command text. |
+| [`DkimPublicInputs`](../contracts/src/lib/DkimPublicInputs.sol) | Layout v2 of the statement's public inputs and the Subject command text. |
 | [`crates/mze-dkim`](../crates/mze-dkim) | Parses a raw `.eml`, canonicalizes, verifies DKIM natively, and emits the prover witness and public inputs. |
 | [`packages/sdk`](../packages/sdk) | Subject command, `mailto:` link, public-input encoding. |
 
@@ -38,7 +38,8 @@ schemes or proof systems.
 
 **Create.** `factory.createAccount(key, module, configure(commitment, delay), salt)`.
 `key` may be zero for an account that will enrol by email. The commitment is
-`EmailCommit(salt, address)` (Rescue-24); only its hash is ever on chain.
+`EmailCommit(salt, address)` (SHA-256 with a 32-byte secret salt); only the
+hash is ever on chain. The SDK computes it (`randomSalt`, `emailCommitment`).
 
 **Enrol or recover.**
 
@@ -69,10 +70,18 @@ involved.
 - **The body is not proved.** The signature covers `bh=` inside the signed
   `DKIM-Signature` field, so the signed headers are authentic without hashing
   the body.
-- **Rescue-24 for the commitment and nullifier.** Both are computed only in
-  the circuit and stored or compared on chain, and Rescue-24
-  (`RESCUE(p, 24, 8)`, from `monad-pq-zk`) is the approved algebraic hash for
-  long-lived state. Proof commitments and transcripts stay Keccak-256.
+- **SHA-256 for the commitment and nullifier.** Both are computed only in
+  the circuit and stored or compared on chain as `bytes32`. The circuit
+  already has SHA-256 for DKIM, so they add 5 compression blocks (3 for the
+  commitment, 2 for the nullifier) and no second hash. An earlier layout used
+  `monad-pq-zk`'s Rescue-24, which cost about 1.86M of the verifier's gas
+  (measured in `monad-pq-zk`); SHA-256 on the existing rows is projected to
+  save about 1.7M gas, a projection, not yet measured. The price is a smaller
+  header budget: the Subject and signed headers share 40 SHA-256 blocks, which
+  leaves 2295 bytes of signed headers next to the standard command.
+- **Hashes.** Long-lived state uses Keccak-256, SHA-256, or `monad-pq-zk`'s
+  Rescue-24; never Poseidon2, elliptic curves or pairings. Proof commitments
+  and transcripts are Keccak-256.
 - **Modulus as public input.** The verifier needs N in the clear to evaluate
   N(γ). The registry stores each modulus once as the code of a data contract
   (one cold account access plus `EXTCODECOPY` to read, instead of eight cold

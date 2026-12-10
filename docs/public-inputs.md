@@ -1,4 +1,4 @@
-# DKIM statement: public inputs (layout v1)
+# DKIM statement: public inputs (layout v2)
 
 This is the contract between this repository and the DKIM email verifier in
 `monad-pq-zk`. The verifier is an `IStarkVerifier`:
@@ -10,7 +10,7 @@ function publicInputLayout() external pure returns (bytes32); // IDkimEmailVerif
 ```
 
 `publicInputLayout()` must return
-`keccak256("monad-zk-email.dkim-public-inputs.v1")`. `EmailRecoveryModule`
+`keccak256("monad-zk-email.dkim-public-inputs.v2")`. `EmailRecoveryModule`
 refuses any other verifier at deployment.
 
 Three implementations build this vector and are tested against one fixture
@@ -19,11 +19,12 @@ Three implementations build this vector and are tested against one fixture
 
 - Solidity: [`DkimPublicInputs.sol`](../contracts/src/lib/DkimPublicInputs.sol)
 - Rust: [`statement.rs`](../crates/mze-dkim/src/statement.rs)
-- TypeScript: [`publicInputs.ts`](../packages/sdk/src/publicInputs.ts)
+- TypeScript: [`publicInputs.ts`](../packages/sdk/src/publicInputs.ts),
+  [`commitment.ts`](../packages/sdk/src/commitment.ts)
 
 ## Layout
 
-263 elements, each a canonical KoalaBear element (`< p = 2^31 - 2^24 + 1`).
+279 elements, each a canonical KoalaBear element (`< p = 2^31 - 2^24 + 1`).
 
 | offset | count | field | encoding |
 |---:|---:|---|---|
@@ -32,9 +33,9 @@ Three implementations build this vector and are tested against one fixture
 | 188 | 21 | domain (`d=`) | 3 bytes per element, big-endian, zero padded |
 | 209 | 1 | selector length | 1..63 |
 | 210 | 21 | selector (`s=`) | as domain |
-| 231 | 8 | email commitment | Rescue-24 digest, lane 0 first (the `bytes32` lanes of `Rescue24HintedSwar`) |
-| 239 | 16 | command hash | SHA-256 digest as 16-bit limbs, most significant first |
-| 255 | 8 | nullifier | Rescue-24 digest, lane 0 first |
+| 231 | 16 | email commitment | SHA-256 digest as 16-bit limbs, most significant first |
+| 247 | 16 | command hash | SHA-256 digest as 16-bit limbs, most significant first |
+| 263 | 16 | nullifier | SHA-256 digest as 16-bit limbs, most significant first |
 
 Notes:
 
@@ -44,15 +45,26 @@ Notes:
 - **Domain and selector** are lowercase ASCII `[a-z0-9._-]`, as in
   `DkimNames.sol`. The circuit lowercases the `d=` and `s=` values it reads
   before comparing.
-- **Commitment and nullifier** lanes are each below p; the contracts reject
-  any `bytes32` that is not (`PublicInputs.writeDigest`).
-- **Command hash** is not reduced: 16 limbs of 16 bits carry all 256 bits.
+- **Digests** (commitment, command hash, nullifier) are 32 bytes. Limb i is
+  the big-endian `uint16` at bytes [2i, 2i+2), so every limb is below 2^16
+  (and p), and each `bytes32` has exactly one encoding. A single 32-bit word
+  can exceed p, which is why the limbs are 16 bits. On chain the commitment
+  and nullifier are the `bytes32` SHA-256 outputs.
 
 ## What the circuit must prove
 
 Private witness: the SHA-256 preimage `H` (canonical signed headers followed by
 the canonical `DKIM-Signature` field with an empty `b=`, no final CRLF), the
-RSA signature `s` (256 bytes), and a salt (8 field elements).
+RSA signature `s` (256 bytes), and the owner's salt (32 secret random bytes).
+
+**Header budget.** The circuit has 40 SHA-256 blocks for the Subject value `S`
+and `H` together. A message of n bytes takes `ceil((n + 9) / 64)` blocks (the
+padding needs `0x80` and the 64-bit length), so `H` may be at most
+`64 · (40 − blocks(S)) − 9` bytes. The command text is 218 fixed bytes plus
+the decimal chain id, nonce and expiry; with up to 29 digits between them
+(chain 143, a 10-digit expiry and a nonce below 10^16) it is at most 247
+bytes, 4 blocks, and `H` may be up to **2295 bytes** (36 blocks). `mze-dkim`
+rejects a longer `H` with `Error::HeaderTooLong`.
 
 1. **Signature.** `s < N` and `s^65537 ≡ EM (mod N)`, where
    `EM = 0x00 01 FF…FF 00 || DigestInfo(SHA-256) || SHA-256(H)`.
@@ -64,7 +76,7 @@ RSA signature `s` (256 bytes), and a salt (8 field elements).
    right after a CRLF, with no CRLF after it. Its `c=` tag value starts with
    `relaxed`. In relaxed form every field is `name:value\r\n` with no CR or
    LF inside the value, so splitting `H` on CRLF gives the fields exactly.
-   Emails signed with `simple` header canonicalization are out of scope for v1.
+   Emails signed with `simple` header canonicalization are out of scope.
 3. **Signing domain and selector.** In the `DKIM-Signature` field, the value of
    the `d=` tag, lowercased, equals the public domain bytes, and the value of
    the `s=` tag, lowercased, equals the public selector bytes. A tag is matched
@@ -75,15 +87,11 @@ RSA signature `s` (256 bytes), and a salt (8 field elements).
    otherwise the whole value; it contains no whitespace, quotes, `<`, `>` or
    `,`. It is lowercased. Its domain (after the last `@`) equals the public
    domain exactly; subdomains do not match.
-5. **Commitment.** With `C(a, b, tag)` the Rescue-24 compression of
-   `monad-pq-zk` (`RESCUE(p, 24, 8)`, `Rescue24HintedSwar`), and the address
-   zero-padded to 120 bytes and cut into 5 blocks of 24 bytes, each block packed
-   as 8 big-endian 3-byte elements:
+5. **Commitment.** With the lowercased address `A` (1..120 bytes) zero-padded
+   to 120 bytes, over a fixed 161-byte preimage (3 SHA-256 blocks):
 
    ```text
-   h = C(salt, [len, 0, 0, 0, 0, 0, 0, 0], 0x454d4301)
-   h = C(h, block_i, 0x454d4302)          for i in 0..5
-   commitment = h
+   commitment = SHA-256("MZEC" || 00000002 || salt[32] || len(A)[1] || A[120])
    ```
 
 6. **Command.** Exactly one field of `H` starts with `subject:` at a line start;
@@ -95,19 +103,30 @@ RSA signature `s` (256 bytes), and a salt (8 field elements).
    monad-zk-email: set key 0x<64 hex> for account 0x<40 hex> on chain <dec> nonce <dec> expires <dec> via 0x<40 hex>
    ```
 
-7. **Nullifier.** With the RSA signature zero-padded to 264 bytes and cut into
-   11 blocks of 24 bytes as above, and the same salt:
+7. **Nullifier.** With the same salt and the header digest `SHA-256(H)` that
+   the signature signs, over a fixed 72-byte preimage (2 SHA-256 blocks):
 
    ```text
-   h = C(salt, [0; 8], 0x454d4e01)
-   h = C(h, block_i, 0x454d4e02)          for i in 0..11
-   nullifier = h
+   nullifier = SHA-256("MZEN" || 00000002 || salt[32] || SHA-256(H))
    ```
+
+   PKCS#1 v1.5 signing is deterministic and `H` contains `d=`, `s=` and `bh=`,
+   so an email has one nullifier per salt whatever key signed it. The
+   commitment fixes the salt for each account (finding a second salt for the
+   same commitment would break SHA-256), and the command names the account,
+   so an email has exactly one nullifier.
+
+The prefixes `"MZEC"` (`0x4d5a4543`) and `"MZEN"` (`0x4d5a454e`), each
+followed by the version as a 4-byte big-endian word (`00000002`), separate the
+two hashes from each other and from any later version. The 8-byte prefix puts
+the salt and `SHA-256(H)` on 32-bit word boundaries of the SHA-256 message, so
+the circuit can compare them word for word. The salt makes the commitment hiding: it is
+sampled uniformly at random, stays with the owner, and is needed to prove.
 
 The body is not part of the statement. `bh=` is signed as part of the
 `DKIM-Signature` field, so the signature still authenticates the headers the
 statement reads; the circuit never hashes the body.
 
-The maximum length of `H` is the circuit's choice. Signed header sets from
-large providers are typically 0.6–1.2 KB; 1.5 KB (24 SHA-256 blocks) is a
-reasonable bound. This is an estimate, not a measurement.
+Signed header sets from large providers are typically 0.6–1.2 KB, well under
+the 2295-byte budget. This range is an estimate, not a measurement over real
+provider samples.

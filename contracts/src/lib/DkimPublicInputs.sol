@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.30;
 
-import {PublicInputs} from "monad-pq-zk/stark/PublicInputs.sol";
 import {KeyStore} from "./KeyStore.sol";
 import {DkimNames} from "./DkimNames.sol";
 
 /// @title DkimPublicInputs
-/// @notice Layout v1 of the `uint32[]` public inputs of the DKIM email statement, and the Subject
+/// @notice Layout v2 of the `uint32[]` public inputs of the DKIM email statement, and the Subject
 ///         command it binds. Every element is a canonical KoalaBear element (`< 2^31 - 2^24 + 1`).
 /// @dev The statement: there is an email whose DKIM-Signature (rsa-sha256, e = 65537) verifies under
-///      the RSA-2048 modulus N, with `d=` = domain and `s=` = selector, whose From address A
-///      satisfies commitment = EmailCommit(salt, A), whose Subject value (after relaxed
-///      canonicalization) hashes to commandHash under SHA-256, and nullifier =
-///      EmailNullifier(salt, signature). See `docs/public-inputs.md` for each rule.
+///      the RSA-2048 modulus N, with `d=` = domain and `s=` = selector, over signed headers H, whose
+///      From address A satisfies commitment = EmailCommit(salt, A), whose Subject value (after
+///      relaxed canonicalization) hashes to commandHash under SHA-256, and nullifier =
+///      EmailNullifier(salt, SHA-256(H)). See `docs/public-inputs.md` for each rule.
+///
+///      EmailCommit(salt, A)    = SHA-256("MZEC" || 00000002 || salt[32] || len(A)[1] || A zero padded to 120)
+///      EmailNullifier(salt, h) = SHA-256("MZEN" || 00000002 || salt[32] || h[32])
 ///
 ///      | offset | count | field          | encoding                                           |
 ///      |--------|-------|----------------|----------------------------------------------------|
@@ -21,11 +23,11 @@ import {DkimNames} from "./DkimNames.sol";
 ///      | 188    | 21    | domain bytes   | 3 bytes per element, big-endian, zero padded       |
 ///      | 209    | 1     | selector length| 1..63                                              |
 ///      | 210    | 21    | selector bytes | as domain                                          |
-///      | 231    | 8     | commitment     | Rescue-24 digest lanes, lane 0 first               |
-///      | 239    | 16    | commandHash    | SHA-256 as 16-bit limbs, most significant first    |
-///      | 255    | 8     | nullifier      | Rescue-24 digest lanes, lane 0 first               |
+///      | 231    | 16    | commitment     | SHA-256 as 16-bit limbs, most significant first    |
+///      | 247    | 16    | commandHash    | SHA-256 as 16-bit limbs, most significant first    |
+///      | 263    | 16    | nullifier      | SHA-256 as 16-bit limbs, most significant first    |
 library DkimPublicInputs {
-    bytes32 internal constant LAYOUT_ID = keccak256("monad-zk-email.dkim-public-inputs.v1");
+    bytes32 internal constant LAYOUT_ID = keccak256("monad-zk-email.dkim-public-inputs.v2");
 
     uint256 internal constant MODULUS_LIMBS = 187;
     uint256 internal constant LIMB_BITS = 11;
@@ -37,9 +39,9 @@ library DkimPublicInputs {
     uint256 internal constant OFF_SELECTOR_LEN = 209;
     uint256 internal constant OFF_SELECTOR = 210;
     uint256 internal constant OFF_COMMITMENT = 231;
-    uint256 internal constant OFF_COMMAND_HASH = 239;
-    uint256 internal constant OFF_NULLIFIER = 255;
-    uint256 internal constant COUNT = 263;
+    uint256 internal constant OFF_COMMAND_HASH = 247;
+    uint256 internal constant OFF_NULLIFIER = 263;
+    uint256 internal constant COUNT = 279;
 
     struct Statement {
         bytes modulus;
@@ -57,9 +59,9 @@ library DkimPublicInputs {
         writeModulus(inputs, OFF_MODULUS, s.modulus);
         writeName(inputs, OFF_DOMAIN_LEN, s.domain);
         writeName(inputs, OFF_SELECTOR_LEN, s.selector);
-        PublicInputs.writeDigest(inputs, OFF_COMMITMENT, s.commitment);
+        writeHash16(inputs, OFF_COMMITMENT, s.commitment);
         writeHash16(inputs, OFF_COMMAND_HASH, s.commandHash);
-        PublicInputs.writeDigest(inputs, OFF_NULLIFIER, s.nullifier);
+        writeHash16(inputs, OFF_NULLIFIER, s.nullifier);
     }
 
     /// @notice Writes a 256-byte big-endian modulus as 187 limbs of 11 bits, least significant first:
@@ -103,7 +105,9 @@ library DkimPublicInputs {
         }
     }
 
-    /// @notice Writes a 32-byte hash as 16 limbs of 16 bits, most significant first.
+    /// @notice Writes a 32-byte hash as 16 limbs of 16 bits, most significant first: limb i is the
+    ///         big-endian uint16 at bytes [2i, 2i + 2). Every limb is < 2^16 < p, and any bytes32 has
+    ///         exactly one encoding.
     function writeHash16(uint32[] memory inputs, uint256 offset, bytes32 h) internal pure {
         uint256 w = uint256(h);
         for (uint256 i = 0; i < 16; ++i) {

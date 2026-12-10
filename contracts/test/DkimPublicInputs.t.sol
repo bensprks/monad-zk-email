@@ -15,7 +15,8 @@ contract DkimPublicInputsTest is Test {
     DkimPublicInputsHarness internal h = new DkimPublicInputsHarness();
 
     /// @notice Differential check against the Rust witness generator (`crates/mze-dkim`): same
-    ///         Subject command, command hash and 263-element public-input vector.
+    ///         Subject command, command hash, commitment and nullifier preimages and 279-element
+    ///         public-input vector.
     function test_MatchesRustFixture() public view {
         string memory j = vm.readFile("test/fixtures/dkim-statement.json");
         bytes32 newKey = vm.parseJsonBytes32(j, ".newKey");
@@ -41,11 +42,48 @@ contract DkimPublicInputsTest is Test {
             })
         );
         uint256[] memory want = vm.parseJsonUintArray(j, ".publicInputs");
+        assertEq(got.length, want.length);
         assertEq(got.length, DkimPublicInputs.COUNT);
         assertEq(want.length, DkimPublicInputs.COUNT);
         for (uint256 i = 0; i < want.length; ++i) {
             assertEq(uint256(got[i]), want[i], string.concat("public input ", vm.toString(i)));
         }
+    }
+
+    /// @notice The commitment and nullifier preimages documented in the layout reproduce the
+    ///         fixture's values under the SHA-256 precompile.
+    function test_CommitmentAndNullifierPreimages() public view {
+        string memory j = vm.readFile("test/fixtures/dkim-statement.json");
+        bytes32 salt = vm.parseJsonBytes32(j, ".salt");
+        bytes memory addr = bytes(vm.parseJsonString(j, ".fromAddress"));
+        bytes memory padded = new bytes(120);
+        for (uint256 i = 0; i < addr.length; ++i) {
+            padded[i] = addr[i];
+        }
+        bytes memory commitPre = abi.encodePacked("MZEC", uint32(2), salt, uint8(addr.length), padded);
+        assertEq(commitPre.length, 161);
+        assertEq(sha256(commitPre), vm.parseJsonBytes32(j, ".commitment"));
+        bytes memory nullPre =
+            abi.encodePacked("MZEN", uint32(2), salt, vm.parseJsonBytes32(j, ".headerDigest"));
+        assertEq(nullPre.length, 72);
+        assertEq(sha256(nullPre), vm.parseJsonBytes32(j, ".nullifier"));
+    }
+
+    /// @notice Every limb is < 2^16 and the 16 limbs recompose to the hash.
+    function testFuzz_Hash16Recomposes(bytes32 hash) public pure {
+        uint32[] memory out = new uint32[](16);
+        DkimPublicInputs.writeHash16(out, 0, hash);
+        uint256 w;
+        for (uint256 i = 0; i < 16; ++i) {
+            assertLt(out[i], 1 << 16);
+            w = (w << 16) | out[i];
+        }
+        assertEq(bytes32(w), hash);
+    }
+
+    function test_LayoutId() public pure {
+        assertEq(DkimPublicInputs.LAYOUT_ID, keccak256("monad-zk-email.dkim-public-inputs.v2"));
+        assertEq(DkimPublicInputs.OFF_NULLIFIER + 16, DkimPublicInputs.COUNT);
     }
 
     /// @notice The 187 limbs recompose to the modulus for any 2048-bit value.

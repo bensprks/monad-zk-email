@@ -3,7 +3,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { commandHash, commandText, encodePublicInputs, parseCommand, type Command, type Hex } from "./index.ts";
+import {
+  commandHash,
+  commandText,
+  emailCommitment,
+  emailNullifier,
+  encodePublicInputs,
+  parseCommand,
+  type Command,
+  type Hex,
+} from "./index.ts";
 
 const f = JSON.parse(
   readFileSync(new URL("../../../contracts/test/fixtures/dkim-statement.json", import.meta.url), "utf8"),
@@ -37,4 +46,11 @@ test("public inputs match the fixture", async () => {
     nullifier: f.nullifier,
   });
   assert.deepEqual(inputs, f.publicInputs);
+});
+
+test("commitment and nullifier match the fixture", async () => {
+  assert.equal(await emailCommitment(f.salt, f.fromAddress), f.commitment);
+  assert.equal(await emailCommitment(f.salt, f.fromAddress.toUpperCase()), f.commitment);
+  assert.equal(await emailNullifier(f.salt, f.headerDigest), f.nullifier);
+  await assert.rejects(emailCommitment(f.salt, "a".repeat(121)));
 });
