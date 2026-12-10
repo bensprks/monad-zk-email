@@ -66,6 +66,9 @@ fn main() {
         program: !has("--no-program"),
         command: command.join(" "),
         streaming: (!has("--no-stream")).then(Streaming::default),
+        // Public inputs have mixed widths (11-bit limbs, 24-bit name elements, 16-bit digest
+        // limbs); `DkimChallengeValues` checks each.
+        public_value_bits: None,
     };
     let hook = get("--hook-import").unwrap_or_else(|| "./DkimChallengeValues.sol".into());
     let inputs: Vec<_> = (0..witness::TEST_EMAILS.len())

@@ -317,7 +317,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "monad-pq-prover"
 version = "0.1.0"
-source = "git+https://github.com/bensprks/monad-pq-zk?tag=dkim-pin-7b1f260#7b1f260b56b0179ba7e93b685a6ffba9c178b54f"
+source = "git+https://github.com/bensprks/monad-pq-zk?tag=dkim-pin-5c2afc6#5c2afc6e1e66566e2f6b755bd88f26c79fa30a5d"
 dependencies = [
  "chacha20",
  "num-bigint 0.4.8",
