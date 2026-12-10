@@ -4,4 +4,4 @@
 [submodule "contracts/lib/monad-pq-zk"]
 	path = contracts/lib/monad-pq-zk
 	url = https://github.com/bensprks/monad-pq-zk
-	branch = release/v0.2.0
+	branch = integration/v0.2.0

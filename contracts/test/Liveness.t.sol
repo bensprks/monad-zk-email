@@ -83,7 +83,7 @@ contract LivenessTest is Base {
 
     /// Removing the module also invalidates emails written before, via the nonce.
     function test_RemovingModuleAdvancesNonce() public {
-        bytes32 key0 = keccak256("pq-key-0");
+        bytes32 key0 = xmssKey("pq-key-0");
         HashSigAccount account = newAccount(key0, "nonce");
         Email memory old = email(account, KEY1);
         uint64 nonce = module.configOf(address(account)).nonce;
@@ -105,7 +105,7 @@ contract LivenessTest is Base {
 
     /// A module that reverts in the removal hook cannot block its removal.
     function test_RevertingModuleCannotBlockRemoval() public {
-        bytes32 key0 = keccak256("pq-key-0");
+        bytes32 key0 = xmssKey("pq-key-0");
         HashSigAccount account = newAccount(key0, "revert-hook");
         RevertingModule bad = new RevertingModule();
         exec(
@@ -125,7 +125,7 @@ contract LivenessTest is Base {
 
     /// Disabling the module without a veto, then re-enabling it, must not revive the old request.
     function test_DisableReenableClearsPendingRequest() public {
-        bytes32 key0 = keccak256("pq-key-0");
+        bytes32 key0 = xmssKey("pq-key-0");
         HashSigAccount account = newAccount(key0, "toggle");
         submit(email(account, KEY1));
         exec(

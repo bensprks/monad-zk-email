@@ -13,7 +13,7 @@ import {DkimPublicInputs} from "../../src/lib/DkimPublicInputs.sol";
 
 import {MockDkimVerifier} from "../mocks/MockDkimVerifier.sol";
 import {MockEntryPoint} from "../mocks/MockEntryPoint.sol";
-import {MockHashSigVerifier} from "../mocks/MockHashSigVerifier.sol";
+import {TestXmss} from "../lib/TestXmss.sol";
 
 /// @notice Shared deployment and the email/user-operation helpers the handler and the invariant use.
 abstract contract RecoveryWorld is Test {
@@ -29,6 +29,7 @@ abstract contract RecoveryWorld is Test {
     HashSigAccount public account;
     bytes32 public slotId;
 
+    TestXmss.Key internal _ownerXmss;
     uint256 internal _leaf;
     uint256 internal _emails;
 
@@ -80,14 +81,13 @@ abstract contract RecoveryWorld is Test {
         module.request(r, abi.encodePacked(keccak256(abi.encodePacked(inputs))));
     }
 
-    /// @notice Runs `data` on the account itself, signed by `key` through the EntryPoint.
-    function ownerCall(bytes32 key, bytes memory data) internal {
+    /// @notice Runs `data` on the account itself through the EntryPoint, signed by the owner's key on
+    ///         its next one-time leaf.
+    function ownerCall(bytes memory data) internal {
         PackedUserOperation memory op;
         op.sender = address(account);
         op.callData = abi.encodeCall(HashSigAccount.execute, (address(account), 0, data));
-        bytes32 h = entryPoint.getUserOpHash(op);
-        uint256 leaf = _leaf++;
-        op.signature = abi.encode(leaf, keccak256(abi.encode(key, h, leaf)));
+        op.signature = TestXmss.sign(_ownerXmss, _leaf++, entryPoint.getUserOpHash(op));
         entryPoint.handleOp(op);
     }
 }
@@ -98,19 +98,24 @@ contract RecoveryHandler is RecoveryWorld {
     bool public keyLost;
     uint256 internal _keys = 2;
 
-    constructor(
-        DkimKeyRegistry registry_,
-        EmailRecoveryModule module_,
-        MockEntryPoint entryPoint_,
-        HashSigAccount account_,
-        bytes32 ownerKey_
-    ) {
+    uint256 internal constant OWNER_LEAVES = 64;
+
+    /// @dev Generates the owner's key; `setAccount` follows once the account exists.
+    constructor(DkimKeyRegistry registry_, EmailRecoveryModule module_, MockEntryPoint entryPoint_) {
         registry = registry_;
         module = module_;
         entryPoint = entryPoint_;
-        account = account_;
-        ownerKey = ownerKey_;
+        ownerKey = TestXmss.generate(_ownerXmss, "owner-key", OWNER_LEAVES);
         slotId = DkimNames.slotId(DOMAIN, SELECTOR);
+    }
+
+    function setAccount(HashSigAccount account_) external {
+        require(address(account) == address(0));
+        account = account_;
+    }
+
+    function _ownerCanSign() internal view returns (bool) {
+        return !keyLost && account.signerKey() == ownerKey && _leaf < OWNER_LEAVES;
     }
 
     // ---- time
@@ -157,7 +162,7 @@ contract RecoveryHandler is RecoveryWorld {
     }
 
     function veto() external {
-        if (keyLost || account.signerKey() != ownerKey) return;
+        if (!_ownerCanSign()) return;
         try this.ownerCallExternal(
             abi.encodeCall(
                 HashSigAccount.execute, (address(module), 0, abi.encodeCall(EmailRecoveryModule.veto, ()))
@@ -167,7 +172,7 @@ contract RecoveryHandler is RecoveryWorld {
     }
 
     function toggleModule() external {
-        if (keyLost || account.signerKey() != ownerKey) return;
+        if (!_ownerCanSign()) return;
         address next = account.recoveryModule() == address(0) ? address(module) : address(0);
         try this.ownerCallExternal(abi.encodeCall(HashSigAccount.setRecoveryModule, (next, ""))) {} catch {}
     }
@@ -175,7 +180,7 @@ contract RecoveryHandler is RecoveryWorld {
     function ownerCallExternal(bytes memory data) external {
         require(msg.sender == address(this));
         // `data` is a call on the account; ownerCall wraps it in account.execute(account, ...).
-        ownerCall(ownerKey, data);
+        ownerCall(data);
     }
 }
 
@@ -183,27 +188,25 @@ contract RecoveryHandler is RecoveryWorld {
 ///         serving the slot an unrevoked key, can always be recovered by a fresh valid email.
 contract RecoveryInvariantsTest is RecoveryWorld {
     RecoveryHandler internal handler;
-    bytes32 internal constant OWNER_KEY = keccak256("owner-key");
     bytes32 internal constant FRESH_KEY = keccak256("fresh-key");
 
     function setUp() public {
         vm.chainId(143);
         vm.warp(1_800_000_000);
         entryPoint = new MockEntryPoint();
-        MockHashSigVerifier sigVerifier = new MockHashSigVerifier();
         MockDkimVerifier dkimVerifier = new MockDkimVerifier();
 
         registry = new DkimKeyRegistry(address(this), GOV_DELAY);
         module = new EmailRecoveryModule(dkimVerifier, registry);
-        HashSigAccountFactory factory =
-            new HashSigAccountFactory(new HashSigAccount(address(entryPoint), sigVerifier));
+        HashSigAccountFactory factory = new HashSigAccountFactory(new HashSigAccount(address(entryPoint)));
+        handler = new RecoveryHandler(registry, module, entryPoint);
         account = factory.createAccount(
-            OWNER_KEY,
+            handler.ownerKey(),
             address(module),
             abi.encodeCall(EmailRecoveryModule.configure, (COMMITMENT, RECOVERY_DELAY)),
             "inv"
         );
-        handler = new RecoveryHandler(registry, module, entryPoint, account, OWNER_KEY);
+        handler.setAccount(account);
         slotId = DkimNames.slotId(DOMAIN, SELECTOR);
 
         // The handler acts as the registry's governance.

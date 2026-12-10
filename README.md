@@ -12,11 +12,12 @@ DKIM keys are RSA-2048, which is not post-quantum, so email is never the sole
 authority.
 
 Verifiers come from [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk)
-(pinned to `release/v0.2.0` for now).
+(pinned to the `integration/v0.2.0` branch until v0.2.0 is tagged).
 
-> **Status: early scaffold.** The hash-signature verifier and the DKIM email
-> verifier are interfaces with test mocks until `monad-pq-zk` v0.2.0 ships
-> them. Not audited. Do not use with real funds.
+> **Status: early scaffold.** The account verifies real hash-based signatures
+> with `monad-pq-zk`'s `TargetSumXmss`; the DKIM email verifier is an interface
+> with a test mock until `monad-pq-zk` v0.2.0 ships it. Not audited. Do not use
+> with real funds.
 
 ## What is in the repository
 
@@ -47,8 +48,9 @@ Verifiers come from [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk)
   w = 16, 32 chains, Keccak-256) from `monad-pq-zk`: about 124.7 bits of
   proven classical security and 59.2 bits of proven quantum security, as
   computed in `monad-pq-zk`. The tree height is 14 by default, so one key signs
-  up to 16,384 user operations before it must be rotated. Until the verifier
-  ships, the tests use a mock (`contracts/test/mocks`).
+  up to 16,384 user operations before it must be rotated. The account inlines
+  the verifier library with these parameters fixed; a signature is 1,600
+  bytes.
 - **Email:** DKIM is RSA-2048 and not post-quantum, which is why email can only
   start a timelocked change that the account key can veto (see the
   [threat model](docs/threat-model.md)).
@@ -63,15 +65,15 @@ Details: [design](docs/design.md) · [threat model](docs/threat-model.md) ·
 
 ## Gas (Monad, charged = gas limit)
 
-Measured with mock verifiers; verifier costs are projections. Full table in
-[docs/gas.md](docs/gas.md).
+Measured on `anvil --network monad`, except the DKIM proof verifier, which is
+a mock and whose cost is a projection. Full table in [docs/gas.md](docs/gas.md).
 
-| operation | measured (mocks) | projected with real verifiers |
+| operation | measured | projected with the real DKIM verifier |
 |---|---:|---:|
-| email `request` (enrol or recover) | 437k | ≈ 4.9M–6.4M |
-| `execute` after the timelock | 124k | no verifier involved |
-| per-transaction auth, 1-wei transfer | 93k–110k | ≈ 210k–232k |
-| registry `proposeKey` (new modulus) | 204k | no verifier involved |
+| email `request` (enrol or recover), mock DKIM verifier | 322k | ≈ 9.8M |
+| `execute` after the timelock | 123k | no verifier involved |
+| per-transaction auth, 1-wei transfer, real signature | 139k–156k | no DKIM verifier involved |
+| registry `proposeKey` (new modulus) | 201k | no verifier involved |
 
 ## Requirements
 

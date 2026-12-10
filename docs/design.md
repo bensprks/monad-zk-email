@@ -12,7 +12,7 @@ timelocked authority the current key can veto, never the sole authority
 
 | component | role |
 |---|---|
-| [`HashSigAccount`](../contracts/src/HashSigAccount.sol) | ERC-4337 account (EntryPoint v0.7/v0.8 `PackedUserOperation`). Validates the user operation hash with an `IHashSigVerifier`, refuses a one-time leaf it has accepted before, and takes key changes from its recovery module. |
+| [`HashSigAccount`](../contracts/src/HashSigAccount.sol) | ERC-4337 account (EntryPoint v0.7/v0.8 `PackedUserOperation`). Verifies the user operation hash with `monad-pq-zk`'s `TargetSumXmss` (`W16_V32_H14`, library inlined), refuses a one-time leaf it has accepted before, and takes key changes from its recovery module. |
 | [`HashSigAccountFactory`](../contracts/src/HashSigAccountFactory.sol) | ERC-1167 clones at CREATE2 addresses that commit to the initial key and recovery setup. |
 | [`EmailRecoveryModule`](../contracts/src/EmailRecoveryModule.sol) | Per account: email commitment, delay, nonce and at most one pending key change. Builds the DKIM statement's public inputs and calls the verifier. |
 | [`DkimKeyRegistry`](../contracts/src/DkimKeyRegistry.sol) | (domain, selector) → RSA-2048 modulus, with timelocked governance, immediate revocation, and per-account pin or override. |
@@ -20,19 +20,34 @@ timelocked authority the current key can veto, never the sole authority
 | [`crates/mze-dkim`](../crates/mze-dkim) | Parses a raw `.eml`, canonicalizes, verifies DKIM natively, and emits the prover witness and public inputs. |
 | [`packages/sdk`](../packages/sdk) | Subject command, `mailto:` link, public-input encoding. |
 
-### Interfaces awaiting `monad-pq-zk` v0.2.0
+### Signature verifier
 
-- [`IHashSigVerifier`](../contracts/src/interfaces/IHashSigVerifier.sol):
-  `verify(bytes32 publicKey, bytes32 message, bytes signature) returns (uint256 leafIndex)`,
-  stateless, reverting on a bad signature. `publicKey` is a Keccak-256
-  commitment to the XMSS root and public parameters. Placeholder for
-  `src/sig/`.
+The account inlines `TargetSumXmss.verifyEncoded` with the constant parameter
+set `W16_V32_H14` rather than calling a shared `TargetSumXmssVerifier`
+(`monad-pq-zk`'s `IHashSigVerifier`). `monad-pq-zk` measured the inlined
+library at about 11k gas less per operation on Monad than a `STATICCALL` to
+the deployed verifier, most of which it attributes to the cold account
+access. The public key is `keccak256(publicSeed || root)`; the signature
+carries the seed, root, leaf index, randomness, 32 chain values and 14
+authentication-path nodes (1,600 bytes). The library binds the leaf index and
+never reverts; the account refuses a leaf it has accepted before.
+
+Changing parameter sets means deploying a new account implementation.
+
+### Interface awaiting `monad-pq-zk` v0.2.0
+
 - [`IDkimEmailVerifier`](../contracts/src/interfaces/IDkimEmailVerifier.sol):
   `IStarkVerifier` plus `publicInputLayout()`. Placeholder for the DKIM email
   example; the layout is in [public inputs](public-inputs.md).
 
-Tests use mocks for both (`contracts/test/mocks`). They are not signature
-schemes or proof systems.
+Tests use a mock DKIM verifier (`contracts/test/mocks`); it is not a proof
+system. They sign user operations with real `W16_V32_H14` signatures from a
+test signer (`contracts/test/lib/TestXmss.sol`) whose keys have real one-time
+leaves only at the first few indices, with fixed filler values for the rest
+of the tree, so that keys generate quickly. Signatures from `monad-pq-zk`'s
+Rust signer (`monad-pq-sig`, full height-14 tree) are checked against the
+account in `contracts/test/EndToEnd.t.sol`, from
+`contracts/test/fixtures/xmss-w16-v32-h14.json`.
 
 ## Flows
 

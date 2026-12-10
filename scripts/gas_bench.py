@@ -4,9 +4,10 @@
 Monad bills a transaction's gas limit, not its gas used. Each transaction here is sent with
 `gas_limit = eth_estimateGas`, and the charged gas is read back from the sender's balance change.
 
-The DKIM email verifier and the WOTS+C/XMSS signature verifier are mocks (see contracts/test/mocks),
-so the figures cover everything except those two verifiers. Their costs are projections from
-monad-pq-zk and are printed separately, labelled as such.
+The account verifies real TargetSumXmss W16_V32_H14 signatures (monad-pq-zk's library, inlined),
+produced by a test-only signer contract deployed to the same disposable node and left out of the
+table. The DKIM email verifier is a mock (see contracts/test/mocks), so the `request` figures exclude
+the STARK verifier; its cost is a projection, printed separately and labelled as such.
 
 Usage (from the repository root, Foundry 1.9+ on PATH):
   python3 scripts/gas_bench.py            # prints a Markdown table
@@ -38,7 +39,6 @@ DOMAIN, SELECTOR = "example.com", "s2026"
 # Projections (not measured here). See docs/gas.md for sources.
 PROJECTED = {
     "dkim_verify": "~9.5M charged gas, layout v2 (100-bit; proof ~114-116 KB of calldata)",
-    "wots_verify": "117k-122k gas per WOTS+C/XMSS signature check",
 }
 
 
@@ -114,14 +114,15 @@ class Chain:
             return self._charge(label, before, receipt, value, (len(data) - 2) // 2)
         return receipt
 
-    def deploy(self, label: str, contract: str, *ctor: str) -> str:
+    def deploy(self, label: str | None, contract: str, *ctor: str) -> str:
         before = self.balance()
         args = ["forge", "create", contract, "--broadcast", "--json", "--rpc-url", self.url, "--private-key", DEV_KEY]
         if ctor:
             args += ["--constructor-args", *ctor]
         out = json.loads(run(args))
         receipt = json.loads(run(["cast", "receipt", out["transactionHash"], "--json", "--rpc-url", self.url]))
-        self._charge(label, before, receipt)
+        if label:
+            self._charge(label, before, receipt)
         return out["deployedTo"]
 
     def warp(self, seconds: int):
@@ -153,10 +154,10 @@ def bench() -> list[dict]:
         c = Chain(url)
         registry = c.deploy("deploy DkimKeyRegistry", "src/DkimKeyRegistry.sol:DkimKeyRegistry", DEV_ADDR, str(GOV_DELAY))
         dkim = c.deploy("deploy MockDkimVerifier (test only)", "test/mocks/MockDkimVerifier.sol:MockDkimVerifier")
-        sigv = c.deploy("deploy MockHashSigVerifier (test only)", "test/mocks/MockHashSigVerifier.sol:MockHashSigVerifier")
+        signer = c.deploy(None, "test/lib/TestXmssSigner.sol:TestXmssSigner")
         ep = c.deploy("deploy MockEntryPoint (test only)", "test/mocks/MockEntryPoint.sol:MockEntryPoint")
         module = c.deploy("deploy EmailRecoveryModule", "src/EmailRecoveryModule.sol:EmailRecoveryModule", dkim, registry)
-        impl = c.deploy("deploy HashSigAccount implementation", "src/HashSigAccount.sol:HashSigAccount", ep, sigv)
+        impl = c.deploy("deploy HashSigAccount implementation", "src/HashSigAccount.sol:HashSigAccount", ep)
         factory = c.deploy("deploy HashSigAccountFactory", "src/HashSigAccountFactory.sol:HashSigAccountFactory", impl)
 
         # Registry.
@@ -187,7 +188,8 @@ def bench() -> list[dict]:
             proof = c.call(dkim, "proofFor(uint32[])(bytes)", "[" + ",".join(map(str, inputs)) + "]")
             c.send(label, module, f"request({REQUEST},bytes)", req, proof)
 
-        key1 = "0x" + "11" * 32
+        c.send(None, signer, "generate(string,uint256)", "bench-key-1", "16")
+        key1 = c.call(signer, "generate(string,uint256)(bytes32)", "bench-key-1", "16")
         request("module: request (enrol; mock DKIM verifier)", key1)
         c.warp(RECOVERY_DELAY)
         c.send("module: execute (after timelock)", module, "execute(address)", account)
@@ -200,19 +202,19 @@ def bench() -> list[dict]:
         def handle(label: str, call_data: str):
             op = f"({account},0,0x,{call_data},{ZERO32},0,{ZERO32},0x,0x)"
             h = c.call(ep, f"getUserOpHash({USEROP})(bytes32)", op)
-            sig = c.call(sigv, "sign(bytes32,bytes32,uint256)(bytes)", key1, h, str(leaf[0]))
+            sig = c.call(signer, "sign(bytes32,uint256,bytes32)(bytes)", key1, str(leaf[0]), h)
             leaf[0] += 1
             op = f"({account},0,0x,{call_data},{ZERO32},0,{ZERO32},0x,{sig})"
             c.send(label, ep, f"handleOp({USEROP})", op)
 
         transfer = run(["cast", "calldata", "execute(address,uint256,bytes)", DEV_ADDR, "1", "0x"])
-        handle("account: handleOp 1-wei transfer, first leaf of a bitmap word (mock WOTS verifier)", transfer)
-        handle("account: handleOp 1-wei transfer, next leaf in the same word (mock WOTS verifier)", transfer)
+        handle("account: handleOp 1-wei transfer, first leaf of a bitmap word", transfer)
+        handle("account: handleOp 1-wei transfer, next leaf in the same word", transfer)
 
         # Recovery started and vetoed by the current key.
         request("module: request (recover; mock DKIM verifier)", "0x" + "22" * 32)
         veto = run(["cast", "calldata", "execute(address,uint256,bytes)", module, "0", run(["cast", "calldata", "veto()"])])
-        handle("account: veto via handleOp (mock WOTS verifier)", veto)
+        handle("account: veto via handleOp", veto)
 
         c.send("registry: revokeKey", registry, "revokeKey(bytes32)", k1)
         return c.rows

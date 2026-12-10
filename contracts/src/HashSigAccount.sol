@@ -2,13 +2,21 @@
 pragma solidity ^0.8.30;
 
 import {IAccount, IRecoverableAccount, PackedUserOperation} from "./interfaces/IAccount.sol";
-import {IHashSigVerifier} from "./interfaces/IHashSigVerifier.sol";
 import {IRecoveryModule} from "./interfaces/IRecoveryModule.sol";
+import {TargetSumXmss} from "monad-pq-zk/sig/TargetSumXmss.sol";
 
 /// @title HashSigAccount
-/// @notice ERC-4337 account whose signer is a stateful hash-based (WOTS+C/XMSS) key.
-/// @dev Deployed as minimal proxies by `HashSigAccountFactory`; the implementation's immutables
-///      (EntryPoint, signature verifier) are shared by every clone.
+/// @notice ERC-4337 account whose signer is a stateful hash-based key: `monad-pq-zk`'s
+///         `TargetSumXmss` (Winternitz one-time signatures under an XMSS tree, Keccak-256), parameter
+///         set `W16_V32_H14`.
+/// @dev Deployed as minimal proxies by `HashSigAccountFactory`; the implementation's EntryPoint
+///      immutable is shared by every clone.
+///
+///      Signatures: `signerKey = keccak256(publicSeed || root)` and a user operation's signature is
+///      `IHashSigVerifier`'s encoding, `publicSeed || root || leafIndex || rho || y_0..y_31 ||
+///      path_0..path_13` (1,600 bytes). The verifier library is inlined with constant parameters,
+///      which `monad-pq-zk` measured at about 11k gas less per operation on Monad than a
+///      `STATICCALL` to a shared `TargetSumXmssVerifier`.
 ///
 ///      One-time leaves: each accepted signature marks its leaf in a bitmap kept per key epoch, and a
 ///      second signature on the same leaf is refused. A new key (rotation by the account itself, or
@@ -25,8 +33,10 @@ contract HashSigAccount is IAccount, IRecoverableAccount {
 
     uint256 internal constant SIG_VALIDATION_FAILED = 1;
 
+    /// @notice Signature parameters: w = 16, 32 chains, tree height 14 (2^14 one-time leaves per key).
+    TargetSumXmss.Params public constant SIG_PARAMS = TargetSumXmss.W16_V32_H14;
+
     address public immutable entryPoint;
-    IHashSigVerifier public immutable sigVerifier;
 
     bytes32 public signerKey;
     uint64 public keyEpoch;
@@ -46,9 +56,8 @@ contract HashSigAccount is IAccount, IRecoverableAccount {
     error NotRecoveryModule();
     error ZeroKey();
 
-    constructor(address entryPoint_, IHashSigVerifier sigVerifier_) {
+    constructor(address entryPoint_) {
         entryPoint = entryPoint_;
-        sigVerifier = sigVerifier_;
         _initialized = true;
     }
 
@@ -135,18 +144,16 @@ contract HashSigAccount is IAccount, IRecoverableAccount {
     function _validateSignature(bytes32 message, bytes calldata signature) internal returns (uint256) {
         bytes32 key = signerKey;
         if (key == bytes32(0)) return SIG_VALIDATION_FAILED;
-        uint256 leafIndex;
-        try sigVerifier.verify(key, message, signature) returns (uint256 leaf) {
-            leafIndex = leaf;
-        } catch {
-            return SIG_VALIDATION_FAILED;
-        }
-        if (leafIndex >> 64 != 0) return SIG_VALIDATION_FAILED;
+        // Never reverts; `leafIndex < 2^14` whenever `valid`.
+        (bool valid, uint256 leafIndex) = TargetSumXmss.verifyEncoded(SIG_PARAMS, key, message, signature);
+        if (!valid) return SIG_VALIDATION_FAILED;
         uint64 epoch = keyEpoch;
         (uint256 slotKey, uint256 bit) = _leafSlot(epoch, leafIndex);
         uint256 bits = _usedLeaves[slotKey];
         if (bits & bit != 0) return SIG_VALIDATION_FAILED;
         _usedLeaves[slotKey] = bits | bit;
+        // `TargetSumXmss.verifyEncoded` is an internal pure library function, not an external call.
+        // forge-lint: disable-next-line(reentrancy-events)
         emit LeafUsed(epoch, leafIndex);
         return 0;
     }
