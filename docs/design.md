@@ -178,6 +178,53 @@ involved.
 - **Nonce advances on every request and `configure`.** An email is valid for
   exactly one nonce, so a vetoed or superseded email is dead.
 
+## Packed keys
+
+Every place the circuit combines several committed values into one field
+element, and why distinct inputs give distinct elements. `p = 2^31 − 2^24 + 1`.
+A bit is `(1 − s)/2` of a sign column with `s² = 1`. The byte-class lookup is
+the only lookup argument: the SHA-256 and RSA-2048 chips of `monad-pq-zk` use
+sign decompositions, a polynomial range check on the SHA-256 carries, and
+identities at `γ`.
+
+Integer packings are injective because each component is range-pinned and the
+largest value stays below `p`:
+
+| key | components, and what pins their range | range |
+|---|---|---|
+| SHA-256 16-bit limbs (`sha256/chip.rs`), DKIM digest words | 16 signs | `< 2^16` |
+| SHA-256 Ch/Maj limbs, from doubled signs | signs | `< 2^16` |
+| SHA-256 limb additions with carries | limbs `< 2^16`; carries in `[0, 3]` (quartic) | within `[−9·2^16, 2^19]` |
+| byte pair `256·BYTE + BYTE' = W` limb | both bytes, by the lookup | `< 2^16` |
+| length `256·b62 + b63 = 8·CLEN` | bytes, by the lookup; `CLEN` counts message rows | `< 2^16` |
+| `NPAD − 9 = Σ_{k<6} 2^k IND_k` | `IND` boolean on the end row | `< 2^6` |
+| class bits `Σ_{k<19} 2^k IND_k` | `IND` boolean on message rows | `< 2^19` |
+| lowercased byte `lb = BYTE + 32·UP` | byte and `UP`, by the lookup (`UP` is set exactly for `A`..`Z`) | `< 2^8`; case folding is many-to-one by design, so the address is bound lowercased |
+| RSA quotient and remainder limbs | 11 signs | `< 2^11` |
+| RSA carries `Σ 2^b s_b − 2^19` | 20 signs | `[−2^19, 2^19)`; each identity coefficient is below 1,857,837,242 `< p` (`rsa2048/arith.rs`), so it holds over the integers |
+| EM constant limbs `0x7ff − PER_EMD` | the remainder limb | `< 2^11` |
+| digest bytes | 8 signs | `< 2^8` |
+| public inputs | the hook and `public::challenge_values`: modulus limbs `< 2^11`, top limb 2 or 3, odd; digest limbs `< 2^16`; names 3 bytes per element, zero past the length, bytes in `[a-z0-9._-]` | `< 2^24`; one encoding each |
+
+Combinations at the challenge `γ` (`EF`, degree 5, `p^5 ≈ 2^155`) are
+injective except with probability at most degree over `p^5`, or `p^−4` for the
+lookup key:
+
+| key | degree in `γ` | why distinct inputs differ |
+|---|---:|---|
+| lookup `classes + γ·BYTE` against `PER_TABLE + γ·PER_BYTE` | 1 | two pairs collide only if `γ ∈ F_p` (`p^−4 ≈ 2^−124`, the weakest term); the LogUp sum is cyclic and has at most `2^14 < p` lookups |
+| Subject RLC and field-name token, seeded with 1 | ≤ 2.6k | monic in the length, so the length is encoded |
+| domain and selector RLCs (`N(γ)` hook values), seeded with 1 | ≤ 63 | as above |
+| From-address RLC, seeded with 0 | ≤ 120 | the length is pinned separately (`byte = ALEN`) |
+| `N(γ)` and the RSA step identity `a·b − qN − r − (X − 2^11)c` | 186, 374 | integer coefficients below `p` (above); the two top carries are forced to 0 by the `X^373`, `X^374` coefficients |
+| EM bits against the digest bits plus `γ^261` | 263 | 0/1 coefficients at distinct exponents |
+| digest bytes, commitment prefix and salt, nullifier preimage | 31, 39, 71 | fixed lengths |
+
+`rejects_byte_class_aliasing` (`crates/mze-air`) forges class bits and
+bytes that hold every SHA-256 message limb, checked against the aux trace an
+honest prover would build for the forged trace: on the base-field key `2^19·BYTE + classes` that this
+replaced it accepted 3,192 of 12,039 forgeries, on the pair it accepts none.
+
 ## Monad notes
 
 - Monad charges the gas **limit**. Send transactions with a limit close to the
