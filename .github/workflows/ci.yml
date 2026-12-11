@@ -61,14 +61,17 @@ jobs:
         with:
           submodules: recursive
       - run: rustup show
-      - name: Regenerate the DKIM verifiers and proof fixture with mze-prove; they must match byte for byte
+      - name: Regenerate the DKIM verifiers and proof fixtures with mze-prove; they must match byte for byte
         run: |
           TMP=$(mktemp -d)
           cargo build --locked --release -p mze-air --bin mze-prove
           ./target/release/mze-prove --log-blowup 7 --queries 22 --max-log-arity 3 --log-final-poly 3 \
             --query-pow 24 --ood-pow 0 --batch-pow 0 --commit-pow 0 --proofs 2 --seed 42 \
-            --contract-name DkimEmail100Verifier --out-dir "$TMP/prod" --sol-out "$TMP/DkimEmail100Verifier.sol"
+            --contract-name DkimEmail100Verifier \
+            --eml crates/mze-dkim/tests/fixtures/dkim-e2e-veto.eml --eml crates/mze-dkim/tests/fixtures/dkim-e2e-recover.eml \
+            --out-dir "$TMP/e2e" --sol-out "$TMP/DkimEmail100Verifier.sol"
           cmp contracts/src/verifier/DkimEmail100Verifier.sol "$TMP/DkimEmail100Verifier.sol"
+          diff -ru contracts/test/fixtures/dkim-e2e "$TMP/e2e"
           ./target/release/mze-prove --log-blowup 1 --queries 2 --max-log-arity 3 --log-final-poly 2 \
             --query-pow 8 --ood-pow 8 --batch-pow 8 --commit-pow 8 --proofs 2 --seed 7 \
             --contract-name DkimEmailTestVerifier --hook-import ../../src/verifier/DkimChallengeValues.sol \

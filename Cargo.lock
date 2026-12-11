@@ -377,6 +377,7 @@ dependencies = [
  "leansphincs",
  "serde_json",
  "sha2",
+ "tiny-keccak",
 ]
 
 [[package]]

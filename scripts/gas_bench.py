@@ -15,11 +15,16 @@ leanSPHINCS: user operations carry real signatures of their hashes, made by `mze
 (crates/mze-sign, the pinned Rust signer, built here with `cargo build --release`), and the account's
 implementation verifies them with its inherited `LeanSphincs`. The placement choice is measured on
 upstream's Python-signed vectors through `HashSigAccountHarness.validateSignature` (the exact code
-`validateUserOp` runs), with the verifier inherited and with a separately deployed `LeanSphincs`. The
-DKIM email verifier is a mock in the module rows, so the `request` figures exclude the STARK verifier.
-The generated 100-bit DKIM verifier (`DkimEmail100Verifier`) is measured on its own, on proofs that
-`mze-prove` (crates/mze-air) makes here with the production profile. Projections are printed
-separately and labelled as such.
+`validateUserOp` runs), with the verifier inherited and with a separately deployed `LeanSphincs`.
+
+DKIM: the generated 100-bit verifier (`DkimEmail100Verifier`) is measured on its own, on proofs that
+`mze-prove` (crates/mze-air) makes here with the production profile, and inside the module: the
+end-to-end rows replay `contracts/test/EndToEndDkim.t.sol` (committed production-profile proofs of two
+DKIM-signed test emails, `contracts/test/fixtures/dkim-e2e/`, and the Rust signer's user operations).
+Those emails name fixed addresses and chain 143, so the module, EntryPoint and account are placed
+there with `anvil_setCode` (the account is the factory's ERC-1167 clone). The other module rows use a
+mock DKIM verifier and exclude the STARK verifier. Projections are printed separately and labelled as
+such.
 
 Usage (from the repository root, Foundry 1.9+ on PATH):
   python3 scripts/gas_bench.py            # prints a Markdown table
@@ -57,11 +62,8 @@ DKIM_PROFILE = ["--log-blowup", "7", "--queries", "22", "--max-log-arity", "3", 
                 "--query-pow", "24", "--ood-pow", "0", "--batch-pow", "0", "--commit-pow", "0",
                 "--proofs", "2", "--seed", "42", "--contract-name", "DkimEmail100Verifier"]
 
-# Projections (not measured here). See docs/gas.md for sources.
-PROJECTED = {
-    "request_total": "this module path plus the DKIM verifier row above; both count the transaction "
-    "base cost, so the sum is an upper estimate",
-}
+# Projections (not measured here), printed apart from the measurements. None at present.
+PROJECTED: dict[str, str] = {}
 
 
 def free_port() -> int:
@@ -74,7 +76,8 @@ def free_port() -> int:
 def anvil():
     port = free_port()
     proc = subprocess.Popen(
-        ["anvil", "--silent", "--port", str(port), "--network", "monad", "--enable-tx-gas-limit", "--steps-tracing"],
+        ["anvil", "--silent", "--port", str(port), "--network", "monad", "--enable-tx-gas-limit", "--steps-tracing",
+         "--chain-id", "143"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
@@ -168,6 +171,11 @@ class Chain:
             self._charge(label, before, receipt)
         return out["deployedTo"]
 
+    def place(self, address: str, deployed: str):
+        """Copies the runtime code at `deployed` to `address` (no storage)."""
+        run(["cast", "rpc", "anvil_setCode", address, run(["cast", "code", deployed, "--rpc-url", self.url]),
+             "--rpc-url", self.url])
+
     def warp(self, seconds: int):
         run(["cast", "rpc", "evm_increaseTime", str(seconds), "--rpc-url", self.url])
         run(["cast", "rpc", "evm_mine", "--rpc-url", self.url])
@@ -249,6 +257,8 @@ def bench() -> list[dict]:
             c.send(f"DkimEmail100Verifier.verify (end-to-end test email {k})", verifier,
                    "verify(uint32[],bytes)", "[" + ",".join(map(str, p["public_inputs"])) + "]", proof)
 
+        end_to_end(c, verifier)
+
         # Registry.
         m1, m2 = fake_modulus(rng), fake_modulus(rng)
         c.send("registry: proposeKey (stores a new 2048-bit modulus)", registry, "proposeKey(bytes,bytes,bytes)",
@@ -306,6 +316,52 @@ def bench() -> list[dict]:
         return c.rows
 
 
+def end_to_end(c: Chain, verifier: str):
+    """`EndToEndDkim.t.sol`'s honest path: veto an email by user operation, recover by email."""
+    fx = CONTRACTS / "test/fixtures"
+    ops = json.loads((fx / "dkim-e2e-userops.json").read_text())
+    proofs = json.loads((fx / "dkim-e2e/fixture.json").read_text())["proofs"]
+    emails = [json.loads((fx / f"dkim-e2e-{n}.json").read_text()) for n in ("veto", "recover")]
+    account, module, ep = ops["account"], ops["module"], ops["entryPoint"]
+
+    registry = c.deploy(None, "src/DkimKeyRegistry.sol:DkimKeyRegistry", DEV_ADDR, str(GOV_DELAY))
+    c.send(None, registry, "proposeKey(bytes,bytes,bytes)", "0x" + DOMAIN.encode().hex(),
+           "0x" + SELECTOR.encode().hex(), emails[0]["modulus"])
+    slot = run(["cast", "keccak", run(["cast", "abi-encode", "f(bytes,bytes)",
+                                       "0x" + DOMAIN.encode().hex(), "0x" + SELECTOR.encode().hex()])])
+    c.warp(GOV_DELAY)
+    c.send(None, registry, "activateKey(bytes32)", slot)
+    c.place(module, c.deploy(None, "src/EmailRecoveryModule.sol:EmailRecoveryModule", verifier, registry))
+    c.place(ep, c.deploy(None, "test/mocks/MockEntryPoint.sol:MockEntryPoint"))
+    impl = c.deploy(None, "src/HashSigAccount.sol:HashSigAccount", ep, ZERO_ADDR)
+    run(["cast", "rpc", "anvil_setCode", account,
+         "0x363d3d373d3d3d363d73" + impl[2:].lower() + "5af43d82803e903d91602b57fd5bf3", "--rpc-url", c.url])
+    init = run(["cast", "calldata", "configure(bytes32,uint64)", emails[0]["commitment"], str(RECOVERY_DELAY)])
+    c.send(None, account, "initialize(bytes32,address,bytes)", ops["deviceA"]["signerKey"], module, init)
+    run(["cast", "send", account, "--value", "1ether", "--private-key", DEV_KEY, "--rpc-url", c.url])
+
+    def request(label: str, k: int):
+        e = emails[k]
+        req = (f"({account},0x{DOMAIN.encode().hex()},0x{SELECTOR.encode().hex()},{e['newKey']},"
+               f"{e['expiry']},{e['nullifier']})")
+        proof = "0x" + (fx / "dkim-e2e" / proofs[k]["file"]).read_bytes().hex()
+        c.send(label, module, f"request({REQUEST},bytes)", req, proof)
+
+    def handle(label: str, i: int):
+        op = ops["ops"][i]
+        tup = f"({account},{op['nonce']},0x,{op['callData']},{ZERO32},0,{ZERO32},0x,{op['signature']})"
+        assert c.call(ep, f"getUserOpHash({USEROP})(bytes32)", tup) == op["userOpHash"]
+        c.send(label, ep, f"handleOp({USEROP})", tup, trace=True)
+
+    request("end-to-end: module request with the real DkimEmail100Verifier (email 1)", 0)
+    handle("end-to-end: veto via handleOp (real leanSPHINCS signature)", 0)
+    request("end-to-end: module request with the real DkimEmail100Verifier (email 2)", 1)
+    c.warp(RECOVERY_DELAY)
+    c.send("end-to-end: module execute (after timelock)", module, "execute(address)", account)
+    assert c.call(account, "signerKey()(bytes32)") == ops["deviceB"]["signerKey"]
+    handle("end-to-end: handleOp 1-wei transfer by the recovered key", 1)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
@@ -321,7 +377,8 @@ def main():
     for r in rows:
         print(f"| {r['op']} | {fmt(r, 'calldata_bytes')} | {r['charged_gas']:,} | {fmt(r, 'floor_gas')} "
               f"| {fmt(r, 'execution_gas')} | {fmt(r, 'verifier_call_gas')} |")
-    print("\nProjected (not measured):")
+    if PROJECTED:
+        print("\nProjected (not measured):")
     for k, v in PROJECTED.items():
         print(f"- {k}: {v}")
 

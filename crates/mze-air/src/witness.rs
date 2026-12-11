@@ -53,6 +53,12 @@ pub const TEST_EMAILS: [(&str, &[u8]); 2] = [
 /// `mze-dkim`'s witness for test email `i` under the test key and salt.
 pub fn test_witness(i: usize) -> DkimWitness {
     let (name, eml) = TEST_EMAILS[i];
+    test_key_witness(eml).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// `mze-dkim`'s witness for `eml`, signed by the test key of `s2026._domainkey.example.com`, with
+/// the test salt.
+pub fn test_key_witness(eml: &[u8]) -> Result<DkimWitness, mze_dkim::Error> {
     witness::build(
         eml,
         TEST_KEY_RECORD.trim(),
@@ -60,5 +66,4 @@ pub fn test_witness(i: usize) -> DkimWitness {
         "s2026",
         &TEST_SALT,
     )
-    .unwrap_or_else(|e| panic!("{name}: {e}"))
 }

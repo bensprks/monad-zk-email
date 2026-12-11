@@ -13,3 +13,4 @@ leansphincs.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 sha2.workspace = true
+tiny-keccak = { version = "2.0.2", features = ["keccak"] }

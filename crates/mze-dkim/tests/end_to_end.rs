@@ -82,7 +82,19 @@ fn relaxed_email_with(
     from: (&str, &str),
     ds: &str,
 ) -> Vec<u8> {
-    let cmd = command().text();
+    relaxed_email_for(k, &command(), body, extra_tags, from, ds, "<1@example.com>")
+}
+
+fn relaxed_email_for(
+    k: &RsaPrivateKey,
+    command: &Command,
+    body: &str,
+    extra_tags: &str,
+    from: (&str, &str),
+    ds: &str,
+    message_id: &str,
+) -> Vec<u8> {
+    let cmd = command.text();
     let split = cmd.find(" on chain").unwrap();
     let (subj1, subj2) = cmd.split_at(split);
     let body_hash = STANDARD.encode(Sha256::digest(body.as_bytes()));
@@ -95,7 +107,7 @@ fn relaxed_email_with(
     input += &format!("subject:{cmd}\r\n");
     input += "date:Thu, 10 Dec 2026 12:00:00 +0000\r\n";
     input += "to:recovery@relay.test\r\n";
-    input += "message-id:<1@example.com>\r\n";
+    input += &format!("message-id:{message_id}\r\n");
     input += &format!("dkim-signature:{tags} h={h}; bh={body_hash}; b=");
     let b = sign(k, input.as_bytes());
     let (b1, b2) = b.split_at(100);
@@ -107,7 +119,7 @@ fn relaxed_email_with(
     eml += "To: recovery@relay.test\r\n";
     eml += &format!("Subject: {subj1}\r\n{subj2}\r\n");
     eml += "Date: Thu, 10 Dec 2026 12:00:00 +0000\r\n";
-    eml += "Message-ID: <1@example.com>\r\n";
+    eml += &format!("Message-ID: {message_id}\r\n");
     eml += "\r\n";
     eml += body;
     eml.into_bytes()
@@ -201,6 +213,59 @@ fn quoted_display_name_and_spaced_tags() {
     assert_eq!(at(w.s_value), SELECTOR.as_bytes());
     assert!(w.header_input.windows(14).any(|x| x == b"d = example.co"));
     write_or_check_fixture(&k, &w, "dkim-statement-quoted", &eml);
+}
+
+/// The emails of `contracts/test/EndToEndDkim.t.sol`, which runs the real DKIM verifier on
+/// `mze-prove`'s production-profile proofs of them (`contracts/test/fixtures/dkim-e2e/`). Their
+/// commands name the test's fixed addresses; the recovery key is device B's leanSPHINCS key from
+/// `contracts/test/fixtures/dkim-e2e-userops.json` (`crates/mze-sign/tests/end_to_end.rs`).
+#[test]
+fn end_to_end_emails() {
+    let k = key();
+    let addr = |s: &str| -> [u8; 20] { hex::decode(s).unwrap().try_into().unwrap() };
+    let cmd = |new_key: &str, nonce: u64| Command {
+        new_key: hex32(new_key),
+        account: addr("a11ce00000000000000000000000000000000e2e"),
+        chain_id: 143,
+        nonce,
+        expiry: 1_900_000_000,
+        module: addr("3333333333333333333333333333333333333e2e"),
+    };
+    let emails = [
+        // Sent by someone with access to the mailbox; device A vetoes it. Nonce 1, after `configure`.
+        (
+            "dkim-e2e-veto",
+            cmd(
+                "a77ac4e5a77ac4e5a77ac4e5a77ac4e5a77ac4e5a77ac4e5a77ac4e5a77ac4e5",
+                1,
+            ),
+            "<veto@example.com>",
+        ),
+        // Recovery to device B. Nonce 2: the vetoed request advanced the nonce.
+        (
+            "dkim-e2e-recover",
+            cmd(
+                "48dabc7d195ed52965d27278ebcb891bc0698acbcf942b11798c1847d58eccc4",
+                2,
+            ),
+            "<recover@example.com>",
+        ),
+    ];
+    for (name, c, message_id) in emails {
+        let eml = relaxed_email_for(
+            &k,
+            &c,
+            "Please set my new key.\r\n",
+            "",
+            ("Alice <alice@example.com>", "Alice <alice@example.com>"),
+            &format!("d={DOMAIN}; s={SELECTOR};"),
+            message_id,
+        );
+        let w = witness::build(&eml, &dns_record(&k), DOMAIN, SELECTOR, &salt()).unwrap();
+        assert_eq!(w.command, c);
+        assert!(w.body_hash_ok);
+        write_or_check_fixture(&k, &w, name, &eml);
+    }
 }
 
 #[test]

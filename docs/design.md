@@ -70,10 +70,16 @@ Changing parameter sets means deploying a new account implementation.
   `IStarkVerifier` plus `publicInputLayout()`. Placeholder for the DKIM email
   example; the layout is in [public inputs](public-inputs.md).
 
-Tests use a mock DKIM verifier (`contracts/test/mocks`); it is not a proof
-system. Flow tests sign user operations with a mock leanSPHINCS verifier
-(`MockLeanSphincsVerifier`, same calldata and framing, a keyed hash in place
-of the signature). Real signatures of user operation hashes come from
+`contracts/test/EndToEndDkim.t.sol` runs recovery with nothing mocked but the
+EntryPoint: the 100-bit `DkimEmail100Verifier` on production-profile proofs of
+two DKIM-signed test emails, the registry, the module, and an account whose
+user operations carry real leanSPHINCS signatures from `mze-sign`. It covers a
+veto, a recovery, and rejection of a wrong account, changed request fields, a
+stale or revoked DKIM key, mutated proofs, a replayed nullifier, an
+out-of-order email and an expired one. Other flow tests use a mock DKIM
+verifier (`contracts/test/mocks`); it is not a proof system. Flow tests sign
+user operations with a mock leanSPHINCS verifier (`MockLeanSphincsVerifier`,
+same calldata and framing, a keyed hash in place of the signature). Real signatures of user operation hashes come from
 `crates/mze-sign`, over the pinned
 [`symbolicsoft/leansphincs-rs`](https://github.com/symbolicsoft/leansphincs-rs)
 (commit `466894536bf9032231f72fb170184fa564bf1796`, MIT OR Apache-2.0), whose

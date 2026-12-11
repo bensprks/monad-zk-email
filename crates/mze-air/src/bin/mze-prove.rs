@@ -1,16 +1,17 @@
-//! `mze-prove`: proves the DKIM statement for `mze-dkim`'s test emails and writes the Solidity
-//! verifier, the proofs and a fixture (`monad_pq_prover::stark_gen`).
+//! `mze-prove`: proves the DKIM statement for test emails signed with `mze-dkim`'s test key and
+//! writes the Solidity verifier, the proofs and a fixture (`monad_pq_prover::stark_gen`).
 //!
 //! ```text
 //! mze-prove --log-blowup B --queries Q [--log-final-poly L] [--max-log-arity A]
 //!           [--query-pow N] [--ood-pow N] [--batch-pow N] [--commit-pow N] [--proofs K]
 //!           [--seed S] [--contract-name NAME] [--no-program] [--no-stream]
-//!           [--hook-import PATH] [--out-dir DIR] [--sol-out FILE]
+//!           [--hook-import PATH] [--eml FILE]... [--out-dir DIR] [--sol-out FILE]
 //! ```
 //!
 //! The verifier imports `monad-pq-zk/...` (the Foundry remapping) and its challenge-value hook from
-//! `--hook-import`, relative to the generated file (default `./DkimChallengeValues.sol`). Proof `i`
-//! is of test email `i mod 2`.
+//! `--hook-import`, relative to the generated file (default `./DkimChallengeValues.sol`). The emails
+//! are `mze-dkim`'s two test emails, or the `--eml` files (verified under the test key record and
+//! salt); proof `i` is of email `i` modulo their number.
 
 use std::env;
 use std::path::PathBuf;
@@ -71,8 +72,26 @@ fn main() {
         public_value_bits: None,
     };
     let hook = get("--hook-import").unwrap_or_else(|| "./DkimChallengeValues.sol".into());
-    let inputs: Vec<_> = (0..witness::TEST_EMAILS.len())
-        .map(|i| witness::input(&witness::test_witness(i), &witness::TEST_SALT).unwrap())
+    let emls: Vec<&String> = argv
+        .windows(2)
+        .filter(|w| w[0] == "--eml")
+        .map(|w| &w[1])
+        .collect();
+    let witnesses: Vec<_> = if emls.is_empty() {
+        (0..witness::TEST_EMAILS.len())
+            .map(witness::test_witness)
+            .collect()
+    } else {
+        emls.iter()
+            .map(|path| {
+                let eml = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+                witness::test_key_witness(&eml).unwrap_or_else(|e| panic!("{path}: {e}"))
+            })
+            .collect()
+    };
+    let inputs: Vec<_> = witnesses
+        .iter()
+        .map(|w| witness::input(w, &witness::TEST_SALT).unwrap())
         .collect();
     run_with_hook(
         &args,
