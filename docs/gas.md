@@ -134,11 +134,19 @@ on an Apple M3 Max (median of 3, peak RSS over all runs):
 - **Compiler settings.** On the previous pin, with 1,000,000 optimizer runs
   instead of 10,000 the production row measured 8,573,364 (−7.5k, −0.09%) with an 88,339-byte
   runtime; the repository keeps 10,000.
-- **Browser.** `monad-pq-zk` measured the AIR before the byte-pair lookup
-  (one periodic column and one constraint fewer; not re-measured) in Chrome 159 on the same
-  machine (wasm32 with SIMD, 4 Web Workers): 13.9 s for the production
-  profile, above the 10 s desktop target, so it is a server-side option;
-  9.4 s for `lb6 q26` and 6.5 s for `lb3 q52` (medians of 3). No mobile device was tested.
+- **Browser.** This AIR, proved on fixture 0 with `monad-pq-zk`'s
+  streaming prover in headless Chrome 159 on the same machine (wasm32 with
+  SIMD, 4 Web Workers, seed 1, medians of 3; every proof byte-identical to
+  the native prover's): 13.87 s for the production profile, above the 10 s
+  desktop target, so it is a server-side option; 9.51 s for `lb6 q26` and
+  6.79 s for `lb3 q52`. Over seeds 1–5, `lb6 q26` takes 9.11–9.51 s and
+  `lb7 q22` 12.65–13.87 s (seeds 1–4); without query grinding they take
+  9.34 s and 12.66 s. Peak wasm memory is 305 MiB (`lb7`) and 212 MiB. No
+  mobile device was tested.
+- **Grinding.** Each row above is one seed, and query-pow grinding varies
+  with the transcript: with grinding off, the production profile takes
+  10.26 s on one thread and 1.54 s on 16 (the AIR before the byte-pair
+  lookup: 10.15 s and 1.53 s).
 - **Before.** The layout-v1 verifier, with the commitment and nullifier in
   Rescue-24, measured 11.2M in `monad-pq-zk`; layout v2 before
   program-mode constraint evaluation measured 9.5M there.
