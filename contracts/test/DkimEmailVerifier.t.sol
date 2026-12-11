@@ -84,7 +84,7 @@ contract DkimEmailVerifierTest is Test {
     function test_Production100BitVerifierPinsConfigAndRejectsTestProof() public {
         DkimEmail100Verifier verifier100 = new DkimEmail100Verifier();
         assertEq(verifier100.logTraceHeight(), 14);
-        assertEq(verifier100.traceWidth(), 221);
+        assertEq(verifier100.traceWidth(), 197);
         assertEq(verifier100.numPublicValues(), NUM_PUBLIC);
         assertEq(verifier100.logBlowup(), 7);
         assertEq(verifier100.numQueries(), 22);

@@ -8,9 +8,7 @@ use p3_field::PrimeCharacteristicRing;
 use p3_matrix::dense::RowMajorMatrix;
 
 use super::layout::*;
-use super::parser::{
-    self, ALL_STATES, COLON_TARGETS, Check, DKIM_STATES, NUM_CLASSES, State, Token,
-};
+use super::parser::{self, State};
 use super::public::{self, NUM_PUBLIC};
 use super::soundness::Degrees;
 use super::{COMMIT_LEN, NULLIFIER_LEN, PREFIX_COMMIT, PREFIX_NULLIFIER};
@@ -114,11 +112,6 @@ fn bits_value<E: PrimeCharacteristicRing + Clone>(signs: &[E], weight: impl Fn(u
     signs.iter().enumerate().fold(E::ZERO, |acc, (b, s)| {
         acc + weight(b) * (E::ONE - s.clone()) * half.clone()
     })
-}
-
-/// The `(state, class)` pairs whose step satisfies `f`.
-fn with<'a>(f: &'a dyn Fn(parser::Step) -> bool) -> impl Fn(State, usize) -> bool + 'a {
-    move |s, k| parser::step(s, k).is_some_and(f)
 }
 
 fn horner<E: PrimeCharacteristicRing + Clone>(seed: E, gamma: &E, bytes: &[u8]) -> E {
@@ -352,6 +345,7 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
                 .when_transition()
                 .assert_zero(bnd.clone() * same_chain.clone() * (n(col) - l(col)));
         }
+        builder.assert_zero((one.clone() - chain.clone()) * l(LASTB));
         builder.assert_zero(chain.clone() * (one.clone() - bnd.clone()) * (n(LASTB) - l(LASTB)));
         builder
             .when_transition()
@@ -359,19 +353,17 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
         builder.when_transition().assert_zero(
             (brk.clone() + bnd.clone() * fh.clone() * n(KS)) * (one.clone() - l(LASTB)),
         );
-        // Chain end: 9..=72 padding bytes (the minimal SHA-256 padding), via 6 class bits.
+        // Chain end: 9..=72 padding bytes (the minimal SHA-256 padding), checked by reusing the
+        // byte LogUp table with `BYTE = NPAD - 9` and `IN64 = 1`.
         let end = bnd.clone() * l(LASTB);
-        let npad_bits = (0..6).fold(E::<AB>::ZERO, |acc, k| acc + c(1 << k) * l(IND + k));
-        builder.assert_zero(end.clone() * (l(NPAD) - c(9) - npad_bits));
+        builder.assert_zero(end.clone() * (byte.clone() - l(NPAD) + c(9)));
+        builder.assert_zero(end.clone() * (one.clone() - l(IN64)));
         // The commitment and nullifier preimages have fixed lengths.
         builder.assert_zero(
             end.clone()
                 * (fc.clone() * (l(CLEN) - c(COMMIT_LEN as u32))
                     + fnn.clone() * (l(CLEN) - c(NULLIFIER_LEN as u32))),
         );
-        for k in 0..6 {
-            builder.assert_zero(end.clone() * l(IND + k) * (one.clone() - l(IND + k)));
-        }
         let start_pins = |b: &mut AB, sel: E<AB>, row: &dyn Fn(usize) -> E<AB>| {
             b.assert_zero(sel.clone() * (row(INM) - E::<AB>::ONE));
             b.assert_zero(sel.clone() * row(P80));
@@ -382,26 +374,23 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
         start_pins(builder, first, &l);
         start_pins(builder, start.clone(), &n);
 
-        // Byte-class lookup of the pair (byte, class bits) against the period-256 table of
-        // (i, class_bits(i)), combined as `class bits + gamma * byte`. Distinct pairs are distinct
-        // linear forms in `gamma`, so the LogUp identity holds for a pair off the table only at a
-        // root of its cleared numerator in (beta, gamma), which `soundness.rs` charges: BYTE is a
-        // byte and its class bits are exactly `class_bits(BYTE)`.
-        let classes =
-            (0..parser::NUM_CLASS_BITS).fold(E::<AB>::ZERO, |acc, k| acc + c(1 << k) * l(IND + k));
-        let q = x(classes) + gamma.clone() * x(byte.clone());
-        let table = x(p(PER_TABLE)) + gamma.clone() * x(p(PER_BYTE));
+        // Byte-class lookup of `(CLASS, BYTE, UP + 2 * IN64)` against the period-256 table of
+        // `(class_of(i), i, up(i) + 2 * (i < 64))`, with separate coefficients of `(1, gamma,
+        // gamma^2)`. `UP` and `IN64` are boolean-pinned on `Gate::Chain` (covering both `cm` and
+        // `end`), so `UP + 2 * IN64` is injective in `{0..3}` and zero integer-carry aliasing is
+        // possible between `CLASS`, `BYTE`, `UP` and `IN64`.
+        let q_byte = x(l(CLASS))
+            + gamma.clone() * x(byte.clone())
+            + gp[2].clone() * x(l(UP) + c(2) * l(IN64));
+        let t_byte =
+            x(p(PER_CLASS)) + gamma.clone() * x(p(PER_BYTE)) + gp[2].clone() * x(p(PER_UP_IN64));
+        let byte_on = cm + end;
         builder.assert_zero_ext(
             (an[A_LOG].clone() - a[A_LOG].clone())
-                * (beta.clone() - q.clone())
-                * (beta.clone() - table.clone())
-                - x(cm.clone()) * (beta.clone() - table)
-                + x(l(MULT)) * (beta.clone() - q),
-        );
-        // One class per byte: implied by the lookup, and assumed by the parser's class sums.
-        builder.assert_zero(
-            cm.clone()
-                * ((0..NUM_CLASSES).fold(E::<AB>::ZERO, |acc, k| acc + l(IND + k)) - one.clone()),
+                * (beta.clone() - q_byte.clone())
+                * (beta.clone() - t_byte.clone())
+                - x(byte_on) * (beta.clone() - t_byte)
+                + x(l(MULT)) * (beta.clone() - q_byte),
         );
 
         // Subject RLC over the S chain's message bytes (seeded with 1).
@@ -415,113 +404,100 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
                 * (an[A_SR].clone() - a[A_SR].clone()),
         );
 
-        // ---- header parser -----------------------------------------------------------------------
+        // ---- header parser (DFA LogUp + colon dispatch) ------------------------------------------
         builder.assert_zero(l(PH) - l(PB) * fh.clone());
         let ph = l(PH);
-        let st = |s: State| l(STATE + s as usize);
-        let nst = |s: State| n(STATE + s as usize);
-        let ind = |k: usize| l(IND + k);
-        // Σ over classes in `mask`, or 1 - Σ over the rest when that is shorter (classes are
-        // one-hot on byte rows).
-        let class_sum = |mask: u32| -> E<AB> {
-            if (mask.count_ones() as usize) * 2 <= NUM_CLASSES {
-                (0..NUM_CLASSES)
-                    .filter(|&k| (mask >> k) & 1 != 0)
-                    .fold(E::<AB>::ZERO, |acc, k| acc + ind(k))
-            } else {
-                (0..NUM_CLASSES)
-                    .filter(|&k| (mask >> k) & 1 == 0)
-                    .fold(one.clone(), |acc, k| acc - ind(k))
-            }
-        };
-        // Σ_s state_s * [class of the byte satisfies pred(s, class)].
-        let over = |pred: &dyn Fn(State, usize) -> bool| -> E<AB> {
-            ALL_STATES.iter().fold(E::<AB>::ZERO, |acc, &s| {
-                let mask = (0..NUM_CLASSES)
-                    .filter(|&k| pred(s, k))
-                    .fold(0u32, |m, k| m | (1u32 << k));
-                if mask == 0 {
-                    acc
-                } else {
-                    acc + st(s) * class_sum(mask)
-                }
-            })
-        };
-        let colon_name = st(State::Name) * ind(parser::COLON);
-        builder.assert_zero(l(CK) - ph.clone() * colon_name.clone());
-        builder.assert_zero(l(AA) - ph.clone() * over(&with(&|s| s.address)));
-        let from_t = nst(State::AngleDisplay) + nst(State::BareLocal0);
-        builder.assert_zero(l(AI) - l(CK) * from_t.clone());
+        let endh = l(ENDR) * fh.clone();
+        // Colon dispatch: 5 mutually exclusive booleans (on `Gate::Header`), active only on `ph`
+        // rows in `State::Name` (0) reading `COLON`.
+        let ck = (0..NUM_COLON_FLAGS).fold(E::<AB>::ZERO, |acc, k| acc + l(COLON_FLAGS + k));
+        let ai = l(C_FANG) + l(C_FBARE);
+        let flags = (0..parser::NUM_ACTION_FLAGS)
+            .fold(E::<AB>::ZERO, |acc, k| acc + c(1 << k) * l(FLAGS + k));
+        builder.assert_zero(fh.clone() * ck.clone() * (one.clone() - ck.clone()));
+        builder.assert_zero(fh.clone() * (one.clone() - ph.clone()) * ck.clone());
+        builder.assert_zero(fh.clone() * ck.clone() * l(STATE_ID));
+        builder.assert_zero(fh.clone() * ck.clone() * (l(CLASS) - c(parser::COLON as u32)));
+        let colon_next = c(State::OtherValue as u32) * l(C_OTHER)
+            + c(State::Subject as u32) * l(C_SUBJ)
+            + c(State::AngleDisplay as u32) * l(C_FANG)
+            + c(State::BareLocal0 as u32) * l(C_FBARE)
+            + c(State::TagStart as u32) * l(C_DKIM);
+        builder.assert_zero(fh.clone() * ck.clone() * (n(STATE_ID) - colon_next));
+        // On a colon step, `TOK_RST` (bit 3) is 1 and all other 10 action flags are 0.
+        builder.assert_zero(fh.clone() * ck.clone() * (flags.clone() - c(1 << 3)));
+        // On non-`ph`, non-`endh` rows of `H`, all 11 boolean action flags are 0.
+        builder.assert_zero((fh.clone() - ph.clone() - endh.clone()) * flags.clone());
+
         // This row and the next are both in H (H blocks chain across their boundaries).
         let hnext = fh.clone() - bnd.clone() * fh.clone() * (one.clone() - n(FH));
         let fh_hold = hnext.clone() - ph.clone();
-        let mut onehot = E::<AB>::ZERO;
-        for &t in &ALL_STATES {
-            let inc = over(&with(&|s| s.next == t));
-            let gate = if COLON_TARGETS.contains(&t) {
-                ph.clone() * (one.clone() - l(CK))
-            } else {
-                ph.clone()
-            };
-            builder.assert_zero(gate * (nst(t) - inc) + fh_hold.clone() * (nst(t) - st(t)));
-            onehot += st(t);
-        }
-        builder.assert_zero(fh.clone() * (onehot - one.clone()));
+        // Hold `STATE_ID` on idle rows of H; start H in `State::Name` (0).
+        builder.assert_zero((fh_hold.clone() - endh.clone()) * (n(STATE_ID) - l(STATE_ID)));
         let brk_s = brk.clone() * fs.clone();
-        builder.assert_zero(brk_s.clone() * (nst(State::Name) - one.clone()));
+        builder.assert_zero(brk_s.clone() * n(STATE_ID));
+
+        // DFA transition lookup (period 512): `(STATE_ID, next_STATE_ID, eff_class + 32 * flags)`.
+        // On `dfa_on` rows (`ph * (1 - ck) + endh`, both subsets of `cm`), `CLASS` is pinned to
+        // `0..17` (and `BAD = 13` on `endh`, since `BYTE = 0x80`), so `eff_class` is in `0..=18`
+        // (`< 32`) and `flags` is in `0..2048` (sum of 11 boolean-pinned flags): injective below `p`.
+        let eff_class = l(CLASS) + c((parser::END_CLASS - parser::BAD) as u32) * l(ENDR);
+        let q_dfa = x(l(STATE_ID))
+            + gamma.clone() * x(n(STATE_ID))
+            + gp[2].clone() * x(eff_class + c(32) * flags);
+        let t_dfa =
+            x(p(PER_DFA_S)) + gamma.clone() * x(p(PER_DFA_N)) + gp[2].clone() * x(p(PER_DFA_CF));
+        let dfa_on = ph.clone() - fh.clone() * ck + endh.clone();
+        builder.assert_zero_ext(
+            (an[A_DFA].clone() - a[A_DFA].clone())
+                * (beta.clone() - q_dfa.clone())
+                * (beta.clone() - t_dfa.clone())
+                - x(dfa_on) * (beta.clone() - t_dfa)
+                + x(l(DFA_MULT)) * (beta.clone() - q_dfa),
+        );
 
         // Token accumulator.
         let t = a[A_T].clone();
         let tn = an[A_T].clone();
-        let lower = over(&with(&|s| s.token == Token::Lower));
-        let raw = over(&with(&|s| s.token == Token::Raw));
-        let reset = over(&with(&|s| s.token == Token::Reset)) + colon_name;
-        let lb = byte.clone() + c(32) * ind(parser::UP);
+        let (lower, raw, reset) = (l(TOK_LO), l(TOK_RAW), l(TOK_RST));
+        let lb = byte.clone() + c(32) * l(UP);
         builder.assert_zero_ext(
-            x(ph.clone())
+            x(ph)
                 * (tn.clone()
                     - x(lower.clone()) * (t.clone() * gamma.clone() + x(lb.clone()))
                     - x(raw.clone()) * (t.clone() * gamma.clone() + x(byte.clone()))
                     - x(reset.clone())
                     - x(one.clone() - lower - raw - reset) * t.clone()),
         );
-        builder.assert_zero_ext(x(fh_hold.clone()) * (tn.clone() - t.clone()));
+        builder.assert_zero_ext(x(fh_hold) * (tn.clone() - t.clone()));
         builder.assert_zero_ext(x(brk_s.clone()) * (tn.clone() - X::<AB>::ONE));
 
         // Field names at the colon.
         let rlc = |s: &[u8]| horner1(&gamma, s);
         let (r_from, r_subj, r_dkim) = (rlc(b"from"), rlc(b"subject"), rlc(b"dkim-signature"));
-        let ck = l(CK);
-        builder.assert_zero_ext(x(ck.clone() * nst(State::Subject)) * (t.clone() - r_subj.clone()));
-        builder.assert_zero_ext(x(ck.clone() * from_t.clone()) * (t.clone() - r_from.clone()));
-        builder.assert_zero_ext(x(ck.clone() * nst(State::TagStart)) * (t.clone() - r_dkim));
+        builder.assert_zero_ext(x(fh.clone() * l(C_SUBJ)) * (t.clone() - r_subj.clone()));
+        builder.assert_zero_ext(x(fh.clone() * ai.clone()) * (t.clone() - r_from.clone()));
+        builder.assert_zero_ext(x(fh.clone() * l(C_DKIM)) * (t.clone() - r_dkim));
         builder.assert_zero_ext(
             x(fh.clone())
-                * ((t.clone() - r_from) * (t.clone() - r_subj) * a[A_NI].clone()
-                    - x(ck.clone() * nst(State::OtherValue))),
+                * ((t.clone() - r_from) * (t.clone() - r_subj) * a[A_NI].clone() - x(l(C_OTHER))),
         );
 
         // From and Subject occur once; d=, s=, c= occur once.
-        let seen_inc = [
-            ck.clone() * from_t.clone(),
-            ck.clone() * nst(State::Subject),
-            ph.clone() * st(State::PendD) * ind(parser::EQ),
-            ph.clone() * st(State::PendS) * ind(parser::EQ),
-            ph.clone() * st(State::PendC) * ind(parser::EQ),
-        ];
+        let seen_inc = [ai.clone(), l(C_SUBJ), l(TAG_D), l(TAG_S), l(TAG_C)];
         for (k, inc) in seen_inc.into_iter().enumerate() {
             builder.assert_zero(fh.clone() * (n(SEEN + k) - l(SEEN + k) - inc.clone()));
-            builder.assert_zero(inc * l(SEEN + k));
+            builder.assert_zero(fh.clone() * inc * l(SEEN + k));
             builder.assert_zero(brk_s.clone() * n(SEEN + k));
         }
 
         // From address: RLC with powers of gamma, its length, reset at the From colon.
         let (ar, arn) = (a[A_AR].clone(), an[A_AR].clone());
         let (pw, pwn) = (a[A_PW].clone(), an[A_PW].clone());
-        let (aa, ai) = (l(AA), l(AI));
+        let aa = l(AA);
         builder.assert_zero_ext(
             x(fh.clone())
-                * (arn.clone() - ar.clone() - x(aa.clone()) * pw.clone() * x(lb.clone())
+                * (arn.clone() - ar.clone() - x(aa.clone()) * pw.clone() * x(lb)
                     + x(ai.clone()) * ar.clone()),
         );
         let carry_on = fk.clone() + fc.clone();
@@ -535,29 +511,17 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
         );
 
         // Token checks.
-        let endh = l(ENDR) * fh.clone();
-        let chk = |c: Check| -> E<AB> {
-            let steps = over(&with(&|s| s.check == c));
-            let ends = ALL_STATES
-                .iter()
-                .filter(|&&s| parser::end_check(s) == c)
-                .fold(E::<AB>::ZERO, |acc, &s| acc + st(s));
-            ph.clone() * steps + endh.clone() * ends
-        };
-        builder.assert_zero_ext(x(chk(Check::Subject)) * (t.clone() - a[A_SR].clone()));
-        builder.assert_zero_ext(x(chk(Check::Domain)) * (t.clone() - cv[CV_DOMAIN].clone()));
-        builder.assert_zero_ext(x(chk(Check::Selector)) * (t.clone() - cv[CV_SELECTOR].clone()));
-        builder.assert_zero(l(CC) - chk(Check::Canon));
+        builder.assert_zero_ext(x(fh.clone() * l(CHK_SUBJ)) * (t.clone() - a[A_SR].clone()));
+        builder.assert_zero_ext(x(fh.clone() * l(CHK_DOM)) * (t.clone() - cv[CV_DOMAIN].clone()));
+        builder.assert_zero_ext(x(fh.clone() * l(CHK_SEL)) * (t.clone() - cv[CV_SELECTOR].clone()));
+        builder.assert_zero((one.clone() - fh.clone()) * l(CC));
         builder.assert_zero_ext(
             parser::CANON_VALUES
                 .iter()
                 .fold(x(l(CC)), |acc, v| acc * (t.clone() - rlc(v))),
         );
-        // End of H: inside the DKIM-Signature field, every required field and tag seen.
-        let in_dkim = DKIM_STATES
-            .iter()
-            .fold(E::<AB>::ZERO, |acc, &s| acc + st(s));
-        builder.assert_zero(endh.clone() * (one.clone() - in_dkim));
+        // End of H: `DKIM_STATES` membership is enforced by the DFA `endh` lookup; check every
+        // required field and tag was seen.
         for k in 0..5 {
             builder.assert_zero(endh.clone() * (one.clone() - l(SEEN + k)));
         }

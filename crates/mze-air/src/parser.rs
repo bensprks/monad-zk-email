@@ -6,8 +6,8 @@
 //! by CRLF. The automaton reads one byte per step in the state reached before it; a byte class with
 //! no transition from the current state rejects (the AIR's one-hot state then has no successor).
 
-/// One-hot byte classes, plus [`UP`] (A-Z, for lowercasing), committed per byte and checked by the
-/// LogUp lookup into [`class_bits`].
+/// Byte classes (`0..18`), committed per byte and checked alongside the byte and its uppercase and
+/// `< 64` bits by the LogUp lookup into the period-256 byte table.
 pub const CR: usize = 0;
 pub const LF: usize = 1;
 pub const COLON: usize = 2;
@@ -32,8 +32,11 @@ pub const COMMA: usize = 16;
 /// `( ) [ ]`: allowed in a display name, rejected in an address.
 pub const SPEC: usize = 17;
 pub const NUM_CLASSES: usize = 18;
-pub const UP: usize = 18;
-pub const NUM_CLASS_BITS: usize = 19;
+/// Synthetic class for the end-of-header (`0x80`) check rows in the DFA LogUp table.
+pub const END_CLASS: usize = NUM_CLASSES;
+/// Period of the DFA transition LogUp table (`259` deterministic transitions + `9` end-of-header
+/// entries = `268 <= 512`).
+pub const DFA_PERIOD: usize = 512;
 
 pub fn class_of(b: u8) -> usize {
     match b {
@@ -58,9 +61,9 @@ pub fn class_of(b: u8) -> usize {
     }
 }
 
-/// The class bits of byte `b`: its one-hot class and the uppercase bit.
-pub fn class_bits(b: u8) -> u32 {
-    (1 << class_of(b)) | (u32::from(b.is_ascii_uppercase()) << UP)
+/// Packed `(UP, IN64)` bits for byte `b`: `up + 2 * (b < 64)`.
+pub fn up_in64(b: u8) -> u32 {
+    u32::from(b.is_ascii_uppercase()) + 2 * u32::from(b < 64)
 }
 
 /// Classes allowed inside an address (besides `@`, which splits it).
@@ -365,6 +368,79 @@ pub fn end_check(s: State) -> Check {
         State::ValC => Check::Canon,
         _ => Check::None,
     }
+}
+
+/// Number of boolean action flags packed into each DFA table entry (`0..2048`).
+pub const NUM_ACTION_FLAGS: usize = 11;
+
+/// Action flags of a deterministic [`Step`] packed into 11 bits (`AA`, `TOK_LO`, `TOK_RAW`,
+/// `TOK_RST`, `CHK_SUBJ`, `CHK_DOM`, `CHK_SEL`, `CC`, `TAG_D`, `TAG_S`, `TAG_C`).
+pub fn step_flags(st: Step) -> u32 {
+    u32::from(st.address)
+        | (u32::from(st.token == Token::Lower) << 1)
+        | (u32::from(st.token == Token::Raw) << 2)
+        | (u32::from(st.token == Token::Reset) << 3)
+        | (u32::from(st.check == Check::Subject) << 4)
+        | (u32::from(st.check == Check::Domain) << 5)
+        | (u32::from(st.check == Check::Selector) << 6)
+        | (u32::from(st.check == Check::Canon) << 7)
+        | (u32::from(st.tag == Some(0)) << 8)
+        | (u32::from(st.tag == Some(1)) << 9)
+        | (u32::from(st.tag == Some(2)) << 10)
+}
+
+/// Action flags of an end-of-header (`0x80`) row in state `s`.
+pub fn end_flags(s: State) -> u32 {
+    let chk = end_check(s);
+    (u32::from(chk == Check::Subject) << 4)
+        | (u32::from(chk == Check::Domain) << 5)
+        | (u32::from(chk == Check::Selector) << 6)
+        | (u32::from(chk == Check::Canon) << 7)
+}
+
+/// Period-512 DFA transition table: `(state, next_state, class + 32 * flags)` for every valid
+/// deterministic transition and every end-of-header `DKIM_STATES` entry, padded by repeating
+/// entry 0.
+pub fn dfa_table() -> [(u32, u32, u32); DFA_PERIOD] {
+    let mut entries = [(0u32, 0u32, 0u32); DFA_PERIOD];
+    let mut k = 0;
+    for &s in &ALL_STATES {
+        for c in 0..NUM_CLASSES {
+            if let Some(st) = step(s, c) {
+                entries[k] = (s as u32, st.next as u32, c as u32 + 32 * step_flags(st));
+                k += 1;
+            }
+        }
+    }
+    for &s in &DKIM_STATES {
+        entries[k] = (s as u32, 0, END_CLASS as u32 + 32 * end_flags(s));
+        k += 1;
+    }
+    assert!(k <= DFA_PERIOD);
+    while k < DFA_PERIOD {
+        entries[k] = entries[0];
+        k += 1;
+    }
+    entries
+}
+
+/// Index in [`dfa_table`] of a deterministic `(state, class)` transition, or `None` if invalid.
+pub fn dfa_step_index(s: State, c: usize) -> Option<usize> {
+    let target = (s as u32, step(s, c)?.next as u32);
+    let cf = c as u32 + 32 * step_flags(step(s, c)?);
+    dfa_table()
+        .iter()
+        .position(|&e| e == (target.0, target.1, cf))
+}
+
+/// Index in [`dfa_table`] of an end-of-header entry for `s`, or `None` if `s` is not in
+/// [`DKIM_STATES`].
+pub fn dfa_end_index(s: State) -> Option<usize> {
+    if !DKIM_STATES.contains(&s) {
+        return None;
+    }
+    let want = (s as u32, 0, END_CLASS as u32 + 32 * end_flags(s));
+    dfa_table().iter().position(|&e| e == want)
 }
 
 /// Field type a colon leads to, from the lowercased field name.

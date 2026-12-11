@@ -182,9 +182,10 @@ involved.
 
 Every place the circuit combines several committed values into one field
 element, and why distinct inputs give distinct elements. `p = 2^31 − 2^24 + 1`.
-A bit is `(1 − s)/2` of a sign column with `s² = 1`. The byte-class lookup is
-the only lookup argument: the SHA-256 and RSA-2048 chips of `monad-pq-zk` use
-sign decompositions, a polynomial range check on the SHA-256 carries, and
+A bit is `(1 − s)/2` of a sign column with `s² = 1`. The byte-class lookup
+(`A_LOG`, period 256) and the header-parser DFA lookup (`A_DFA`, period 512)
+are the two lookup arguments: the SHA-256 and RSA-2048 chips of `monad-pq-zk`
+use sign decompositions, a polynomial range check on the SHA-256 carries, and
 identities at `γ`.
 
 Integer packings are injective because each component is range-pinned and the
@@ -195,11 +196,11 @@ largest value stays below `p`:
 | SHA-256 16-bit limbs (`sha256/chip.rs`), DKIM digest words | 16 signs | `< 2^16` |
 | SHA-256 Ch/Maj limbs, from doubled signs | signs | `< 2^16` |
 | SHA-256 limb additions with carries | limbs `< 2^16`; carries in `[0, 3]` (quartic) | within `[−9·2^16, 2^19]` |
-| byte pair `256·BYTE + BYTE' = W` limb | both bytes, by the lookup | `< 2^16` |
-| length `256·b62 + b63 = 8·CLEN` | bytes, by the lookup; `CLEN` counts message rows | `< 2^16` |
-| `NPAD − 9 = Σ_{k<6} 2^k IND_k` | `IND` boolean on the end row | `< 2^6` |
-| class bits `Σ_{k<19} 2^k IND_k` | `IND` boolean on message rows | `< 2^19` |
-| lowercased byte `lb = BYTE + 32·UP` | byte and `UP`, by the lookup (`UP` is set exactly for `A`..`Z`) | `< 2^8`; case folding is many-to-one by design, so the address is bound lowercased |
+| byte pair `256·BYTE + BYTE' = W` limb | both bytes, by the byte lookup | `< 2^16` |
+| length `256·b62 + b63 = 8·CLEN` | bytes, by the byte lookup; `CLEN` counts message rows | `< 2^16` |
+| `UP + 2·IN64` (byte lookup `γ²` coordinate) | `UP`, `IN64` boolean on `Gate::Chain` (covers both `cm` and `end`); `end` pins `BYTE = NPAD − 9` and `IN64 = 1`, forcing `NPAD ∈ [9, 72]` | `< 4` |
+| `eff_class + 32·flags` (DFA lookup `γ²` coordinate) | `eff_class = CLASS + 5·ENDR ∈ [0, 18] < 32` (`CLASS` pinned by byte lookup on `cm`, `BAD = 13` for `0x80` on `endh`); `flags = Σ_{k<11} 2^k flag_k < 2^11` (`flag_k` boolean on `Gate::Header`) | `< 2^16` |
+| lowercased byte `lb = BYTE + 32·UP` | byte and `UP`, by the byte lookup (`UP` is set exactly for `A`..`Z`) | `< 2^8`; case folding is many-to-one by design, so the address is bound lowercased |
 | RSA quotient and remainder limbs | 11 signs | `< 2^11` |
 | RSA carries `Σ 2^b s_b − 2^19` | 20 signs | `[−2^19, 2^19)`; each identity coefficient is below 1,857,837,242 `< p` (`rsa2048/arith.rs`), so it holds over the integers |
 | EM constant limbs `0x7ff − PER_EMD` | the remainder limb | `< 2^11` |
@@ -211,7 +212,8 @@ injective except with probability at most degree over `p^5`:
 
 | key | degree in `γ` | why distinct inputs differ |
 |---|---:|---|
-| lookup `classes + γ·BYTE` against `PER_TABLE + γ·PER_BYTE` | 1 | distinct pairs are distinct linear forms in `γ`, so a pair off the table makes the LogUp identity a nonzero rational function of `(β, γ)`; a collision with a table pair is one root of its cleared numerator (degree `2·2·2^14`), which `soundness.rs` charges by Schwartz–Zippel (`2^16/\|EF\| ≈ 2^−138`, included in the challenge phase's 133.36 bits). The sum is cyclic and has at most `2^14 < p` lookups |
+| byte lookup `CLASS + γ·BYTE + γ²·(UP + 2·IN64)` against `PER_CLASS + γ·PER_BYTE + γ²·PER_UP_IN64` | 2 | distinct triples are distinct quadratic forms in `γ` (`CLASS`, `BYTE`, and boolean-packed `UP + 2·IN64` are separate coefficients, so zero integer-carry aliasing is possible); a pair off the table makes the LogUp identity a nonzero rational function of `(β, γ)`, charged by `soundness.rs` (cleared numerator + denominators degree `8·2^14`, `≈ 2^−137`, included in the challenge phase's 133.30 bits). The sum is cyclic and has at most `2^14 < p` lookups |
+| DFA lookup `STATE_ID + γ·STATE_ID' + γ²·(eff_class + 32·flags)` against `(PER_DFA_S, PER_DFA_N, PER_DFA_CF)` (period 512: 259 transitions + 9 `DKIM_STATES` end-of-header entries) | 2 | distinct triples are distinct quadratic forms in `γ`; `eff_class < 32` (byte lookup) and `flags < 2^11` (11 boolean pins) make the `γ²` coefficient injective below `p`; charged by `soundness.rs` identically to the byte lookup |
 | Subject RLC and field-name token, seeded with 1 | ≤ 2.6k | monic in the length, so the length is encoded |
 | domain and selector RLCs (`N(γ)` hook values), seeded with 1 | ≤ 63 | as above |
 | From-address RLC, seeded with 0 | ≤ 120 | the length is pinned separately (`byte = ALEN`) |
@@ -219,18 +221,22 @@ injective except with probability at most degree over `p^5`:
 | EM bits against the digest bits plus `γ^261` | 263 | 0/1 coefficients at distinct exponents |
 | digest bytes, commitment prefix and salt, nullifier preimage | 31, 39, 71 | fixed lengths |
 
-`rejects_byte_class_aliasing` (`crates/mze-air`) forges class bits and
-bytes that hold every SHA-256 message limb, checked against the aux trace an
-honest prover would build for the forged trace: on the base-field key `2^19·BYTE + classes` that this
-replaced it accepted 3,192 of 12,039 forgeries, on the pair it accepts none.
-`rejects_single_cell_relabels` adds one-cell edits that must also fail: a
-padding byte or the `0x80` end byte relabelled, the upper-case bit flipped
-on a lower-case letter in five parser states, a second class bit set, and a
-multiplicity raised by one. Two kinds of edit are accepted and harmless:
-`BYTE` and the class bits on rows that are not message bytes (`CM = 0`,
-including inactive blocks), which no constraint reads, and multiplicity moved
-between table rows with the same key (the same row of the 256-row period),
-which leaves the LogUp sum unchanged.
+`rejects_byte_class_aliasing` (`crates/mze-air`) forges `(CLASS, UP, IN64)`
+and bytes that hold every SHA-256 message limb, checked against the aux trace
+an honest prover would build for the forged trace: on the pair/triple
+encoding it accepts none. `rejects_single_cell_relabels` adds one-cell edits
+that must also fail: a padding byte or the `0x80` end byte relabelled,
+`UP`/`IN64`/`CLASS` mutated on a lower-case letter in five parser states, and
+multiplicity raised by one on either table. `rejects_dfa_aliasing` tests
+structured and random forgeries against the period-512 DFA lookup, including
+`CLASS`/`flags` carry aliasing that holds `q_dfa` fixed, non-boolean flags,
+invalid `(state, class)` transitions, non-`DKIM_STATES` end rows, non-zero
+flags on idle `H` rows, `CC` on non-`H` rows, and `LASTB` on non-chain rows.
+Two kinds of edit are accepted and harmless: byte-lane columns on rows that
+are neither `CM` nor `end`, which no constraint reads, and multiplicity moved
+between table rows with the same key (the same row of the 256- or 512-row
+period, or the repeated padding rows of the DFA table), which leaves the
+LogUp sums unchanged.
 
 ## Monad notes
 

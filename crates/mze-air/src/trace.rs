@@ -233,6 +233,7 @@ pub(crate) fn main_trace_with(
     let state_at = |pos: usize| -> State { if pos < hl { run.states[pos] } else { run.end } };
 
     let mut mult = [0u32; BLOCK];
+    let mut dfa_mult = [0u32; parser::DFA_PERIOD];
     let bytes_of = |blocks: &[[u32; 16]]| -> Vec<u8> {
         blocks
             .iter()
@@ -320,25 +321,32 @@ pub(crate) fn main_trace_with(
                     if cmr {
                         let b = padded[pos];
                         row[BYTE] = F::from_u32(u32::from(b));
-                        let bits = parser::class_bits(b);
-                        for k in 0..parser::NUM_CLASS_BITS {
-                            row[IND + k] = F::from_u32((bits >> k) & 1);
-                        }
+                        row[CLASS] = F::from_u32(parser::class_of(b) as u32);
+                        row[UP] = F::from_bool(b.is_ascii_uppercase());
+                        row[IN64] = F::from_bool(b < 64);
                         mult[usize::from(b)] += 1;
                         row[PB] = F::from_u32(inm);
                         row[ENDR] = F::from_bool(inm == 0 && p80 == 0);
                         row[ZR] = F::from_bool(inm == 0 && p80 == 1);
                         row[AB] = F::from_bool(kind == Kind::C && (41..len).contains(&pos));
                     } else if last && j == BLOCK - 1 {
-                        for k in 0..6 {
-                            row[IND + k] = F::from_u32(((npad - 9) >> k) & 1);
-                        }
+                        let v = (npad - 9) as u8;
+                        row[BYTE] = F::from_u32(u32::from(v));
+                        row[CLASS] = F::from_u32(parser::class_of(v) as u32);
+                        row[UP] = F::from_bool(v.is_ascii_uppercase());
+                        row[IN64] = F::ONE;
+                        mult[usize::from(v)] += 1;
                     }
                     if kind == Kind::H {
                         let ph = cmr && inm == 1;
+                        let endh = cmr && inm == 0 && p80 == 0;
                         row[PH] = F::from_bool(ph);
                         let state = state_at(pos);
-                        row[STATE + state as usize] = F::ONE;
+                        row[STATE_ID] = if pos <= hl {
+                            F::from_u32(state as u32)
+                        } else {
+                            F::ZERO
+                        };
                         let p = pos.min(hl);
                         for k in 0..5 {
                             row[SEEN + k] = F::from_u32(seen[p][k]);
@@ -349,14 +357,33 @@ pub(crate) fn main_trace_with(
                             let cls = parser::class_of(b);
                             let st = run.steps[pos];
                             let ck = state == State::Name && cls == parser::COLON;
-                            row[CK] = F::from_bool(ck);
-                            row[AA] = F::from_bool(st.address);
-                            row[AI] = F::from_bool(
-                                ck && matches!(st.next, State::AngleDisplay | State::BareLocal0),
-                            );
-                            row[CC] = F::from_bool(state == State::ValC && cls == parser::SEMI);
-                        } else if cmr && inm == 0 && p80 == 0 {
-                            row[CC] = F::from_bool(state == State::ValC);
+                            if ck {
+                                let c_col = match st.next {
+                                    State::OtherValue => C_OTHER,
+                                    State::Subject => C_SUBJ,
+                                    State::AngleDisplay => C_FANG,
+                                    State::BareLocal0 => C_FBARE,
+                                    State::TagStart => C_DKIM,
+                                    other => panic!("unexpected colon target {other:?}"),
+                                };
+                                row[c_col] = F::ONE;
+                                row[TOK_RST] = F::ONE;
+                            } else {
+                                let fl = parser::step_flags(st);
+                                for k in 0..parser::NUM_ACTION_FLAGS {
+                                    row[FLAGS + k] = F::from_u32((fl >> k) & 1);
+                                }
+                                let idx =
+                                    parser::dfa_step_index(state, cls).expect("valid dfa step");
+                                dfa_mult[idx] += 1;
+                            }
+                        } else if endh {
+                            let fl = parser::end_flags(state);
+                            for k in 0..parser::NUM_ACTION_FLAGS {
+                                row[FLAGS + k] = F::from_u32((fl >> k) & 1);
+                            }
+                            let idx = parser::dfa_end_index(state).expect("valid dkim end state");
+                            dfa_mult[idx] += 1;
                         }
                     }
                 }
@@ -405,6 +432,9 @@ pub(crate) fn main_trace_with(
     t[ks0 * WIDTH + fifo.start..ks0 * WIDTH + fifo.end].copy_from_slice(&src);
     for (j, &m) in mult.iter().enumerate() {
         t[j * WIDTH + MULT] = F::from_u32(m);
+    }
+    for (j, &m) in dfa_mult.iter().enumerate() {
+        t[j * WIDTH + DFA_MULT] = F::from_u32(m);
     }
     let pis = d.public_inputs.iter().map(|&v| F::from_u32(v)).collect();
     Ok((RowMajorMatrix::new(t, WIDTH), pis))
