@@ -18,6 +18,18 @@ p3-air.workspace = true
 p3-field.workspace = true
 p3-matrix.workspace = true
 
+[dev-dependencies]
+base64.workspace = true
+rand_chacha = "0.3"
+rsa = { version = "0.9", default-features = false, features = ["std", "pem", "sha2"] }
+sha2.workspace = true
+
 [[bin]]
 name = "mze-prove"
 path = "src/bin/mze-prove.rs"
+
+# The differential test against mze-dkim runs as its own CI job (`differential-parser`), so a
+# divergence between the two parsers is reported apart from the unit tests.
+[[test]]
+name = "differential"
+test = false

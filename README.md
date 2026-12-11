@@ -124,6 +124,10 @@ pnpm install && pnpm typecheck && pnpm test
 python3 scripts/gas_bench.py
 ```
 
+```bash
+cargo test -p mze-air --test differential
+```
+
 `UPDATE_FIXTURES=1 cargo test` rewrites
 `contracts/test/fixtures/dkim-statement.json`, which the Solidity and
 TypeScript tests check their public-input encoding against,
@@ -132,6 +136,12 @@ signatures that `HashSigAccount.t.sol` verifies, and the end-to-end emails and
 user operations (`dkim-e2e-*`). The end-to-end proofs are regenerated with
 `mze-prove --eml` (the command is recorded in
 `contracts/test/fixtures/dkim-e2e/fixture.json`).
+
+The differential test runs `mze-dkim` and the circuit's header parser
+(`mze-air`) on a seeded corpus of signed emails. It fails if the circuit
+refuses an email `mze-dkim` accepts, or if both accept with different public
+inputs; `mze-dkim` may refuse emails the circuit accepts. It runs as its own
+CI job.
 
 ## License
 

@@ -54,6 +54,14 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  differential-parser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - name: Differential test, mze-dkim against the circuit's header parser (seeded corpus)
+        run: cargo test --locked -p mze-air --test differential
+
   dkim-verifier:
     runs-on: ubuntu-latest
     steps:

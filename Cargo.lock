@@ -345,12 +345,16 @@ dependencies = [
 name = "mze-air"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "monad-pq-prover",
  "mze-dkim",
  "num-bigint 0.4.8",
  "p3-air",
  "p3-field",
  "p3-matrix",
+ "rand_chacha",
+ "rsa",
+ "sha2",
 ]
 
 [[package]]
