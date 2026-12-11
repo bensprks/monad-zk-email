@@ -33,8 +33,13 @@ library LeanSphincsVectors {
         return keccak256(abi.encodePacked(bytes18(v.P), bytes18(v.root)));
     }
 
-    /// @notice A user operation's signature: `P || root || sig`.
+    /// @notice The 36-byte public key `P || root`.
+    function publicKey(Vector memory v) internal pure returns (bytes memory) {
+        return abi.encodePacked(bytes18(v.P), bytes18(v.root));
+    }
+
+    /// @notice An account signature with the built-in scheme: `address(0) || uint16(36) || P || root || sig`.
     function accountSignature(Vector memory v) internal pure returns (bytes memory) {
-        return abi.encodePacked(bytes18(v.P), bytes18(v.root), v.sig);
+        return abi.encodePacked(bytes20(0), uint16(36), bytes18(v.P), bytes18(v.root), v.sig);
     }
 }

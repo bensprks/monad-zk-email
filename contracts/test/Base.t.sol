@@ -2,6 +2,8 @@
 pragma solidity ^0.8.30;
 
 import {Test} from "forge-std/Test.sol";
+import {IEntryPoint} from "openzeppelin/interfaces/IERC4337.sol";
+import {Exec} from "./lib/Exec.sol";
 
 import {DkimKeyRegistry} from "../src/DkimKeyRegistry.sol";
 import {EmailRecoveryModule} from "../src/EmailRecoveryModule.sol";
@@ -42,8 +44,9 @@ abstract contract Base is Test {
         dkimVerifier = new MockDkimVerifier();
         entryPoint = new MockEntryPoint();
         module = new EmailRecoveryModule(dkimVerifier, registry);
-        factory =
-            new HashSigAccountFactory(new HashSigAccount(address(entryPoint), new MockLeanSphincsVerifier()));
+        factory = new HashSigAccountFactory(
+            new HashSigAccount(IEntryPoint(address(entryPoint)), address(new MockLeanSphincsVerifier()))
+        );
 
         modulus1 = fakeModulus("key-1");
         modulus2 = fakeModulus("key-2");
@@ -131,7 +134,7 @@ abstract contract Base is Test {
     }
 
     function exec(HashSigAccount account, bytes32 key, address target, bytes memory data) internal {
-        userOp(account, key, abi.encodeCall(HashSigAccount.execute, (target, 0, data)));
+        userOp(account, key, Exec.one(target, 0, data));
     }
 
     // ---------------------------------------------------------------- the "email"

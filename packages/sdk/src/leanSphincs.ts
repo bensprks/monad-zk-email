@@ -1,11 +1,18 @@
 /**
- * The account's leanSPHINCS encodings (`contracts/src/HashSigAccount.sol`). Signing itself is done by a
- * leanSPHINCS signer (`ethereum/lean-sphincs`); these helpers only frame its inputs and outputs.
+ * The account's key and signature encodings (`contracts/src/HashSigAccount.sol`). Signing itself is
+ * done by a leanSPHINCS signer (`ethereum/lean-sphincs`); these helpers only frame its inputs and
+ * outputs.
  *
- *   public key        P[18] || root[18]                          (36 bytes)
- *   signerKey         keccak256(P || root)                       (what the account stores)
- *   message           userOpHash[32] || 00000000                 (the 36 bytes leanSPHINCS signs)
- *   account signature P || root || leanSPHINCS signature[5646]   (5,682 bytes, `userOp.signature`)
+ *   public key        P[18] || root[18]                                   (36 bytes)
+ *   message           hash[32] || 00000000                                (the 36 bytes leanSPHINCS signs)
+ *   signerKey         keccak256(P || root)                                (what the account stores)
+ *   account signature verifier[20] || uint16 keyLength || publicKey || sig
+ *                     = 0 || 36 || P || root || leanSPHINCS signature      (5,704 bytes, built-in scheme)
+ *
+ * Verifier zero is the account's built-in leanSPHINCS check. Any other verifier is an ERC-7913
+ * contract, and the key is then `keccak256(abi.encode(verifier, keccak256(publicKey)))`
+ * (`externalSignerKey`): moving the account to another scheme is a `setSigner` like any other.
+ * The hash is a user operation hash, or for ERC-1271 an ERC-7739 digest (`./owner.ts`).
  */
 import { hexBytes } from "./publicInputs.ts";
 import type { Hex } from "./types.ts";
@@ -13,33 +20,68 @@ import type { Hex } from "./types.ts";
 export const PUBLIC_KEY_BYTES = 36;
 export const MESSAGE_BYTES = 36;
 export const LEAN_SIGNATURE_BYTES = 5646;
-export const ACCOUNT_SIGNATURE_BYTES = PUBLIC_KEY_BYTES + LEAN_SIGNATURE_BYTES;
+/** An account signature with the built-in scheme. */
+export const ACCOUNT_SIGNATURE_BYTES = 22 + PUBLIC_KEY_BYTES + LEAN_SIGNATURE_BYTES;
+const ZERO_ADDRESS: Hex = `0x${"00".repeat(20)}`;
 
 const toHex = (b: Uint8Array): Hex => `0x${Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")}`;
 
-/** The 36-byte message a leanSPHINCS key signs for the user operation hashing to `userOpHash`. */
-export function userOpMessage(userOpHash: Hex): Uint8Array {
+/** The 36 bytes a leanSPHINCS key signs for a 32-byte `hash`: `hash || 00000000`. */
+export function message(hash: Hex): Uint8Array {
   const m = new Uint8Array(MESSAGE_BYTES);
-  m.set(hexBytes(userOpHash, 32));
+  m.set(hexBytes(hash, 32));
   return m;
 }
 
-/** `signerKey` for a 36-byte leanSPHINCS public key: pass it to the factory or to `setSigner`. */
+const bytesOf = (b: Hex | Uint8Array): Uint8Array => {
+  if (typeof b !== "string") return b;
+  if ((b.length - 2) % 2 !== 0) throw new Error("hex string has an odd number of digits");
+  return b === "0x" ? new Uint8Array() : hexBytes(b, (b.length - 2) / 2);
+};
+
+/** `signerKey` for a 36-byte leanSPHINCS public key under the built-in scheme: `keccak256(P || root)`. */
 export function signerKey(publicKey: Hex | Uint8Array): Hex {
-  const pk = typeof publicKey === "string" ? hexBytes(publicKey, PUBLIC_KEY_BYTES) : publicKey;
+  const pk = bytesOf(publicKey);
   if (pk.length !== PUBLIC_KEY_BYTES) throw new Error("leanSPHINCS public key is 36 bytes");
   return toHex(keccak256(pk));
 }
 
-/** `userOp.signature`: the public key followed by the leanSPHINCS signature. */
-export function encodeAccountSignature(publicKey: Hex | Uint8Array, signature: Hex | Uint8Array): Hex {
-  const pk = typeof publicKey === "string" ? hexBytes(publicKey, PUBLIC_KEY_BYTES) : publicKey;
-  const sig = typeof signature === "string" ? hexBytes(signature, LEAN_SIGNATURE_BYTES) : signature;
-  if (pk.length !== PUBLIC_KEY_BYTES) throw new Error("leanSPHINCS public key is 36 bytes");
-  if (sig.length !== LEAN_SIGNATURE_BYTES) throw new Error("leanSPHINCS signature is 5646 bytes");
-  const out = new Uint8Array(ACCOUNT_SIGNATURE_BYTES);
-  out.set(pk);
-  out.set(sig, PUBLIC_KEY_BYTES);
+/** `signerKey` for a public key under an ERC-7913 verifier: `keccak256(abi.encode(verifier, keccak256(publicKey)))`. */
+export function externalSignerKey(verifier: Hex, publicKey: Hex | Uint8Array): Hex {
+  const v = hexBytes(verifier, 20);
+  const pk = bytesOf(publicKey);
+  if (v.every((x) => x === 0)) throw new Error("verifier zero is the built-in scheme: use signerKey");
+  if (pk.length === 0) throw new Error("an ERC-7913 public key is not empty");
+  const pre = new Uint8Array(64);
+  pre.set(v, 12);
+  pre.set(keccak256(pk), 32);
+  return toHex(keccak256(pre));
+}
+
+/**
+ * An account signature: `verifier || uint16 keyLength || publicKey || signature`. With the default
+ * verifier (zero), the built-in scheme: a 36-byte leanSPHINCS public key and its 5,646-byte signature.
+ */
+export function encodeAccountSignature(
+  publicKey: Hex | Uint8Array,
+  signature: Hex | Uint8Array,
+  verifier: Hex = ZERO_ADDRESS,
+): Hex {
+  const v = hexBytes(verifier, 20);
+  const pk = bytesOf(publicKey);
+  const sig = bytesOf(signature);
+  if (v.every((x) => x === 0)) {
+    if (pk.length !== PUBLIC_KEY_BYTES) throw new Error("leanSPHINCS public key is 36 bytes");
+    if (sig.length !== LEAN_SIGNATURE_BYTES) throw new Error("leanSPHINCS signature is 5646 bytes");
+  } else if (pk.length === 0 || pk.length > 0xffff) {
+    throw new Error("an ERC-7913 public key is 1 to 65,535 bytes");
+  }
+  const out = new Uint8Array(22 + pk.length + sig.length);
+  out.set(v);
+  out[20] = pk.length >> 8;
+  out[21] = pk.length & 0xff;
+  out.set(pk, 22);
+  out.set(sig, 22 + pk.length);
   return toHex(out);
 }
 

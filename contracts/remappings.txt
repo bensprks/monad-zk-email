@@ -1,3 +1,6 @@
 forge-std/=lib/forge-std/src/
 monad-pq-zk/=lib/monad-pq-zk/src/
 lean-sphincs/=lib/lean-sphincs/evm/src/
+openzeppelin/=lib/openzeppelin-contracts/contracts/
+account-abstraction/=lib/account-abstraction/contracts/
+@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/

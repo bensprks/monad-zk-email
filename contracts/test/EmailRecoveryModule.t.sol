@@ -2,6 +2,7 @@
 pragma solidity ^0.8.30;
 
 import {IStarkVerifier} from "monad-pq-zk/interfaces/IStarkVerifier.sol";
+import {Exec} from "./lib/Exec.sol";
 
 import {DkimKeyRegistry} from "../src/DkimKeyRegistry.sol";
 import {EmailRecoveryModule} from "../src/EmailRecoveryModule.sol";
@@ -48,9 +49,9 @@ contract EmailRecoveryModuleTest is Base {
         module.execute(address(account));
         assertEq(account.signerKey(), key1);
         // The new key works; the old one does not.
-        userOp(account, key1, abi.encodeCall(HashSigAccount.execute, (address(0xbeef), 0, "")));
+        userOp(account, key1, Exec.one(address(0xbeef), 0, ""));
         vm.expectRevert(abi.encodeWithSelector(MockEntryPoint.ValidationFailed.selector, 1));
-        userOp(account, key0, abi.encodeCall(HashSigAccount.execute, (address(0xbeef), 0, "")));
+        userOp(account, key0, Exec.one(address(0xbeef), 0, ""));
     }
 
     function test_CommandForMatchesEmail() public {

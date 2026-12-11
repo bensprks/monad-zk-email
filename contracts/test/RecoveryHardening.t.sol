@@ -7,6 +7,7 @@ import {HashSigAccount} from "../src/HashSigAccount.sol";
 import {IRecoverableAccount} from "../src/interfaces/IAccount.sol";
 import {IRecoveryModule} from "../src/interfaces/IRecoveryModule.sol";
 import {Base} from "./Base.t.sol";
+import {Exec} from "./lib/Exec.sol";
 
 /// @notice Module changes under any gas limit, per-account slot restrictions, accounts that could
 ///         never be controlled, and DKIM key rotations timed against a pending request.
@@ -33,10 +34,8 @@ contract RecoveryHardeningTest is Base {
     /// reverts, or the request can never execute, also after re-enabling the module.
     function test_GasLimitedModuleRemovalNeverRevives() public {
         submit(email(account, ATTACKER_KEY));
-        bytes memory removal = abi.encodeCall(
-            HashSigAccount.execute,
-            (address(account), 0, abi.encodeCall(HashSigAccount.setRecoveryModule, (address(0), "")))
-        );
+        bytes memory removal =
+            Exec.one(address(account), 0, abi.encodeCall(HashSigAccount.setRecoveryModule, (address(0), "")));
         uint256 removed;
         for (uint256 g = 8000; g < 400_000; g += 500) {
             uint256 snap = vm.snapshotState();

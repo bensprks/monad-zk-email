@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.30;
 
-import {ILeanSphincsVerifier} from "../../src/interfaces/ILeanSphincsVerifier.sol";
-
-/// @notice TEST ONLY. Stands in for `LeanSphincs` in tests of account and recovery logic: a
+/// @notice TEST ONLY. Stands in for `LeanSphincs` (`HashSigAccount`'s `verifier`) in tests of account and recovery logic: a
 ///         "signature" is 5,646 bytes beginning with `keccak256(abi.encode(P, root, m0, m1))`. Not a
 ///         signature scheme. Real signatures are tested against the real verifier.
-contract MockLeanSphincsVerifier is ILeanSphincsVerifier {
+contract MockLeanSphincsVerifier {
     uint256 internal constant LOW_14 = (1 << 112) - 1;
     uint256 internal constant LOW_28 = (1 << 224) - 1;
 

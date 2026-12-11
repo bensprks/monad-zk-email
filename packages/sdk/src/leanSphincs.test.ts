@@ -8,8 +8,8 @@ import {
   encodeAccountSignature,
   type Hex,
   keccak256,
+  message,
   signerKey,
-  userOpMessage,
 } from "./index.ts";
 
 type Vector = { P: Hex; root: Hex; m0: Hex; m1: Hex; sig: Hex };
@@ -39,10 +39,13 @@ test("signerKey commits to the 36-byte public key", () => {
 
 test("message and account signature framing", () => {
   const h: Hex = `0x${"ab".repeat(32)}`;
-  assert.equal(hex(userOpMessage(h)), `${h}00000000`);
+  assert.equal(hex(message(h)), `${h}00000000`);
   const v = vectors[0]!;
   const sig = encodeAccountSignature(publicKey(v), v.sig);
   assert.equal((sig.length - 2) / 2, ACCOUNT_SIGNATURE_BYTES);
-  assert.equal(sig, `${publicKey(v)}${v.sig.slice(2)}`);
+  assert.equal(sig, `0x${"00".repeat(20)}0024${publicKey(v).slice(2)}${v.sig.slice(2)}`);
   assert.throws(() => encodeAccountSignature(publicKey(v), "0x00"));
+  // Odd-length hex is refused, not truncated.
+  assert.throws(() => encodeAccountSignature(`${publicKey(v)}0`, v.sig));
+  assert.throws(() => signerKey("0xabc"));
 });

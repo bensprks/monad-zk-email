@@ -10,13 +10,37 @@ export {
 export {
   ACCOUNT_SIGNATURE_BYTES,
   encodeAccountSignature,
+  externalSignerKey,
   keccak256,
   LEAN_SIGNATURE_BYTES,
   MESSAGE_BYTES,
+  message,
   PUBLIC_KEY_BYTES,
   signerKey,
-  userOpMessage,
 } from "./leanSphincs.ts";
+export {
+  accountDomain,
+  BATCH_MODE,
+  type Call,
+  contentsDescriptor,
+  type Domain,
+  domainSeparator,
+  encodeCalls,
+  encodeExecute,
+  encodeTypedDataSignature,
+  personalSignDigest,
+  setSignerCall,
+  typedDataHash,
+  typedDataSignDigest,
+} from "./owner.ts";
+export {
+  createPasskeyKeySeed,
+  exportPasskeySecret,
+  getPasskeyKeySeed,
+  PRF_SALT_LABEL,
+  prfSalt,
+  seedFromPrf,
+} from "./passkey.ts";
 export {
   encodePublicInputs,
   hashLimbs,

@@ -6,6 +6,7 @@ import {HashSigAccount} from "../src/HashSigAccount.sol";
 import {PackedUserOperation} from "../src/interfaces/IAccount.sol";
 import {MockEntryPoint} from "./mocks/MockEntryPoint.sol";
 import {Base} from "./Base.t.sol";
+import {Exec} from "./lib/Exec.sol";
 
 /// @notice An account whose key is lost must stay recoverable by a valid email, whatever happened
 ///         to an earlier request (DKIM key rotated or revoked, module toggled, request left unexecuted).
@@ -100,9 +101,8 @@ contract LivenessTest is Base {
         PackedUserOperation memory reenable = signedOp(
             account,
             key0,
-            abi.encodeCall(
-                HashSigAccount.execute,
-                (address(account), 0, abi.encodeCall(HashSigAccount.setRecoveryModule, (address(module), "")))
+            Exec.one(
+                address(account), 0, abi.encodeCall(HashSigAccount.setRecoveryModule, (address(module), ""))
             )
         );
         vm.expectRevert(

@@ -76,9 +76,14 @@ Residual risks:
   that only from a staked factory, so the factory must be staked with the
   EntryPoint for counterfactual creation through bundlers. Creating the
   account in its own transaction (`createAccount`) needs no stake.
-- **Known gap.** The tests use a minimal EntryPoint stub; the `initCode`
-  path has not been tested against the real EntryPoint v0.7 or a bundler's
-  validation rules.
+- **EntryPoint.** The account is OpenZeppelin's `Account` and uses
+  EntryPoint v0.9 unless deployed with another (v0.7, v0.8 and v0.9 all have
+  code on Monad mainnet). An app that sponsors its members can submit their
+  user operations itself, with a paymaster paying the gas; no public bundler
+  is needed.
+- **Tested.** `EntryPointV09.t.sol` runs the account under the reference
+  EntryPoint v0.9: creation from `initCode`, prefund, a paymaster and nonces.
+  A bundler's ERC-7562 validation rules are not tested.
 
 ## The email account is the likelier attack
 
@@ -154,6 +159,16 @@ in DNS for a while, sometimes for years. Governance must:
 | old unsent email found later | `expires` in the command |
 | relayer swaps the new key | key in the command |
 
+Account signatures:
+
+| attack | stopped by |
+|---|---|
+| a user operation replayed | the EntryPoint's nonce |
+| an ERC-1271 signature used on another account or chain | ERC-7739: the signed digest is under the account's own EIP-712 domain (name, version, chain, address) |
+| an ERC-1271 signature used as a user operation signature, or the reverse | ERC-1271 accepts only a signature of the hash's ERC-7739 digest; matching a user operation hash would take a Keccak-256 collision |
+| a signature by a key the account has since replaced | the account checks the current key only |
+| a key presented under another scheme (built-in key framed for a verifier, or the reverse) | `signerKey` commits to the verifier; the two commitment forms hash 36 and 64 bytes |
+
 ## Privacy
 
 - The From address is public only as a salted SHA-256 commitment. The salt
@@ -183,10 +198,25 @@ may change; this repository pins one commit, has not reviewed the scheme
 itself, and must move the pin to the audited version. The
 signed message is `userOpHash ‖ 00000000`, so a second user operation with
 the same hash would carry the same signature: the bound is 128-bit
-collision resistance of the 32-byte hash. `HashSigAccount` does not
-implement ERC-1271.
+collision resistance of the 32-byte hash. ERC-1271 signatures are of
+ERC-7739 digests, under the same bound.
+
+**Other schemes.** The account can move to any ERC-7913 verifier its owner
+names, by `setSigner` or by email recovery. Such a verifier is trusted only by
+the accounts that choose it: one that accepts forgeries hands those accounts
+to anyone, and nobody else. The account does not vet verifiers, so a wallet
+should offer only reviewed ones. Email recovery can also move an account to a
+verifier, under the same timelock and veto as any key change.
+
+**Passkey keys.** Keys derived from a passkey depend on its relying party
+(`rpId`): only wallets on that site can sign. Losing the passkey, or the site,
+loses the keys unless the secret was exported or the account moved to another
+key first.
 
 ## Relayers
 
 Anyone may submit `request` and `execute`. A relayer cannot change a bound
 field; it can only delay or censor, and `expires` bounds the window.
+
+A bundler or an app submitting user operations is in the same position: it
+pays the gas and cannot change a signed operation, only withhold it.
