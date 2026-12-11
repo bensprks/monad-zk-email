@@ -365,9 +365,10 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
         start_pins(builder, start.clone(), &n);
 
         // Byte-class lookup of the pair (byte, class bits) against the period-256 table of
-        // (i, class_bits(i)), combined as `class bits + gamma * byte`. `gamma` lies outside the base
-        // field (but with probability 2^-124), so a key equals a table entry only if both components
-        // do: BYTE is a byte and its class bits are exactly `class_bits(BYTE)`.
+        // (i, class_bits(i)), combined as `class bits + gamma * byte`. Distinct pairs are distinct
+        // linear forms in `gamma`, so the LogUp identity holds for a pair off the table only at a
+        // root of its cleared numerator in (beta, gamma), which `soundness.rs` charges: BYTE is a
+        // byte and its class bits are exactly `class_bits(BYTE)`.
         let classes =
             (0..parser::NUM_CLASS_BITS).fold(E::<AB>::ZERO, |acc, k| acc + c(1 << k) * l(IND + k));
         let q = x(classes) + gamma.clone() * x(byte.clone());

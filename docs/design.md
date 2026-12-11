@@ -207,12 +207,11 @@ largest value stays below `p`:
 | public inputs | the hook and `public::challenge_values`: modulus limbs `< 2^11`, top limb 2 or 3, odd; digest limbs `< 2^16`; names 3 bytes per element, zero past the length, bytes in `[a-z0-9._-]` | `< 2^24`; one encoding each |
 
 Combinations at the challenge `γ` (`EF`, degree 5, `p^5 ≈ 2^155`) are
-injective except with probability at most degree over `p^5`, or `p^−4` for the
-lookup key:
+injective except with probability at most degree over `p^5`:
 
 | key | degree in `γ` | why distinct inputs differ |
 |---|---:|---|
-| lookup `classes + γ·BYTE` against `PER_TABLE + γ·PER_BYTE` | 1 | two pairs collide only if `γ ∈ F_p` (`p^−4 ≈ 2^−124`, the weakest term); the LogUp sum is cyclic and has at most `2^14 < p` lookups |
+| lookup `classes + γ·BYTE` against `PER_TABLE + γ·PER_BYTE` | 1 | distinct pairs are distinct linear forms in `γ`, so a pair off the table makes the LogUp identity a nonzero rational function of `(β, γ)`; a collision with a table pair is one root of its cleared numerator (degree `2·2·2^14`), which `soundness.rs` charges by Schwartz–Zippel (`2^16/\|EF\| ≈ 2^−138`, included in the challenge phase's 133.36 bits). The sum is cyclic and has at most `2^14 < p` lookups |
 | Subject RLC and field-name token, seeded with 1 | ≤ 2.6k | monic in the length, so the length is encoded |
 | domain and selector RLCs (`N(γ)` hook values), seeded with 1 | ≤ 63 | as above |
 | From-address RLC, seeded with 0 | ≤ 120 | the length is pinned separately (`byte = ALEN`) |
@@ -224,6 +223,14 @@ lookup key:
 bytes that hold every SHA-256 message limb, checked against the aux trace an
 honest prover would build for the forged trace: on the base-field key `2^19·BYTE + classes` that this
 replaced it accepted 3,192 of 12,039 forgeries, on the pair it accepts none.
+`rejects_single_cell_relabels` adds one-cell edits that must also fail: a
+padding byte or the `0x80` end byte relabelled, the upper-case bit flipped
+on a lower-case letter in five parser states, a second class bit set, and a
+multiplicity raised by one. Two kinds of edit are accepted and harmless:
+`BYTE` and the class bits on rows that are not message bytes (`CM = 0`,
+including inactive blocks), which no constraint reads, and multiplicity moved
+between table rows with the same key (the same row of the 256-row period),
+which leaves the LogUp sum unchanged.
 
 ## Monad notes
 

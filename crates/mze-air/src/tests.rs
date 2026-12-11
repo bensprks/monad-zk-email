@@ -480,6 +480,59 @@ fn rejects_byte_class_aliasing() {
     );
 }
 
+/// One-cell edits of the byte lane that a byte-class lookup must reject on its own, from an
+/// independent review: a relabelled padding byte and `0x80` end byte, the upper-case bit flipped on
+/// a lower-case letter in each parser state that reads letters, a second class bit, and an
+/// unbalanced multiplicity. Each is checked with the aux trace rebuilt for the edited trace.
+#[test]
+fn rejects_single_cell_relabels() {
+    let (_, main, pv) = honest(0);
+    let set_bits = |m: &mut RowMajorMatrix<F>, r: usize, bits: u32| {
+        for k in 0..parser::NUM_CLASS_BITS {
+            m.values[r * WIDTH + IND + k] = F::from_bool(bits >> k & 1 == 1);
+        }
+    };
+    let in_h = |col: usize| rows_where(&main, |x| x[col] == F::ONE && x[FH] == F::ONE)[0];
+    let mut cases: Vec<(String, RowMajorMatrix<F>)> = Vec::new();
+    let mut m = main.clone();
+    set_bits(&mut m, in_h(ZR), 1 << parser::OK);
+    cases.push(("padding byte relabelled OK".into(), m));
+    let mut m = main.clone();
+    set_bits(&mut m, in_h(ENDR), 1 << parser::CR);
+    cases.push(("0x80 end byte relabelled CR".into(), m));
+    for state in [
+        State::OtherValue,
+        State::Name,
+        State::Subject,
+        State::AngleDomain,
+        State::ValD,
+    ] {
+        let col = STATE + state as usize;
+        let r = rows_where(&main, |x| {
+            x[PH] == F::ONE
+                && x[col] == F::ONE
+                && (u32::from(b'a')..=u32::from(b'z')).contains(&x[BYTE].as_canonical_u32())
+        })
+        .first()
+        .copied()
+        .unwrap_or_else(|| panic!("no lower-case letter read in {state:?}"));
+        for (what, k) in [
+            ("upper-case bit", parser::UP),
+            ("BAD as a second class", parser::BAD),
+        ] {
+            let mut m = main.clone();
+            m.values[r * WIDTH + IND + k] = F::ONE - m.values[r * WIDTH + IND + k];
+            cases.push((format!("{what} flipped in {state:?}"), m));
+        }
+    }
+    let mut m = main.clone();
+    m.values[7 * WIDTH + MULT] += F::ONE;
+    cases.push(("multiplicity + 1".into(), m));
+    for (what, m) in cases {
+        assert_rejects(&m, &pv, &what);
+    }
+}
+
 fn rows_where(main: &RowMajorMatrix<F>, pred: impl Fn(&[F]) -> bool) -> Vec<usize> {
     (0..main.height())
         .filter(|&i| pred(&main.values[i * WIDTH..(i + 1) * WIDTH]))
