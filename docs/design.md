@@ -12,8 +12,8 @@ timelocked authority the current key can veto, never the sole authority
 
 | component | role |
 |---|---|
-| [`HashSigAccount`](../contracts/src/HashSigAccount.sol) | Smart account built from [OpenZeppelin Contracts](https://github.com/OpenZeppelin/openzeppelin-contracts) v5.7: `Account` (ERC-4337, EntryPoint v0.9 by default), `SignerERC7913` (the key is checked by a verifier contract), `ERC7739` (ERC-1271 `isValidSignature`) and `ERC7821` (`execute` of call batches). Adds the leanSPHINCS key (`signerKey`, `setSigner`) and takes key changes from its recovery module. |
-| [`LeanSphincsVerifier`](../contracts/src/LeanSphincsVerifier.sol) | ERC-7913 verifier: checks a leanSPHINCS signature of a 32-byte hash with `ethereum/lean-sphincs`'s `LeanSphincs`, unchanged. One deployment serves every account. |
+| [`HashSigAccount`](../contracts/src/HashSigAccount.sol) | Smart account built from [OpenZeppelin Contracts](https://github.com/OpenZeppelin/openzeppelin-contracts) v5.7: `Account` (ERC-4337, EntryPoint v0.9 by default), `ERC7739` (ERC-1271 `isValidSignature`) and `ERC7821` (`execute` of call batches). Adds its own signer: the leanSPHINCS key (`signerKey`, one slot, `setSigner`), checked by `LeanSphincs` (inherited by the implementation). Takes key changes from its recovery module. |
+| [`LeanSphincsVerifier`](../contracts/src/LeanSphincsVerifier.sol) | ERC-7913 verifier with the same check, for other accounts (for example OpenZeppelin's `SignerERC7913`). `HashSigAccount` does not use it. |
 | [`HashSigAccountFactory`](../contracts/src/HashSigAccountFactory.sol) | ERC-1167 clones at CREATE2 addresses that commit to the initial key and recovery setup. |
 | [`EmailRecoveryModule`](../contracts/src/EmailRecoveryModule.sol) | Per account: email commitment, delay, nonce and at most one pending key change. Builds the DKIM statement's public inputs and calls the verifier. |
 | [`DkimKeyRegistry`](../contracts/src/DkimKeyRegistry.sol) | (domain, selector) → RSA-2048 modulus, with timelocked governance, immediate revocation, and per-account pin or override. |
@@ -50,16 +50,17 @@ to the audited version when it is published.
   `hash ‖ 00000000`, where `hash` is the user operation hash or, for ERC-1271,
   an ERC-7739 digest. The binding is therefore as strong as the 32-byte hash
   (128-bit collision resistance).
-- **Verifier.** OpenZeppelin's `SignerERC7913` stores `verifier ‖ key` and
-  asks the verifier `verify(key, hash, signature)`. Here `key` is the 32-byte
-  `signerKey` and `signature` carries `P ‖ root`, so the recovery module and
-  the email command keep one 32-byte key. `LeanSphincsVerifier` checks
-  `keccak256(P ‖ root) == key`, then calls upstream's `verify` on itself with
-  `STATICCALL` (upstream's verifier uses memory from offset 0 and always ends
-  in `return`, so it cannot be inlined as a library). Being a separate
-  contract, the first call in a transaction pays a cold account access; the
-  cost is in [gas](gas.md).
-- **Stateless.** Validation reads the signer and writes nothing. A key may
+- **Verifier.** The account's signer is its own, not OpenZeppelin's
+  `SignerERC7913`: it reads `signerKey` (one slot) and calls `LeanSphincs.verify`
+  through `LeanSphincsCall`, which first checks `keccak256(P ‖ root) == signerKey`.
+  Upstream's verifier uses memory from offset 0 and always ends in `return`,
+  so it cannot be inlined as a library and is called with `STATICCALL`. By
+  default the target is the implementation itself, which inherits
+  `LeanSphincs` unchanged: a user operation has already loaded the
+  implementation (the proxy delegates to it), so the call pays no cold account
+  access. `SignerERC7913` with a separate `LeanSphincsVerifier` works too, at
+  more gas (three slots and a cold call; see [gas](gas.md)).
+- **Stateless.** Validation reads `signerKey` and writes nothing. A key may
   sign on any number of devices from the same seed. The scheme's lifetime
   limit is 340,000 signatures per key in its standard profile (32,610,000 in
   its automated profile); the account does not count them.

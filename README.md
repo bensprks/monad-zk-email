@@ -48,12 +48,12 @@ Details are in [gas and timings](docs/gas.md).
 |---|---|
 | Sign a transaction in a browser | **6.9–8.4 ms**; key generation 54 ms |
 | Prove an email in desktop Chrome | **5.6–5.9 s** on 16 Web Workers; up to 334 MiB |
-| Send a transaction (user operation, transfer) | **272k gas** |
-| Signature check by another contract (ERC-1271) | 130–134k gas, plus the signature's calldata |
-| Create an account | 192k gas |
-| Request an enrolment or recovery by email | 8.25–8.31M gas |
-| Execute it after the delay | 133k gas (recovery), 188k (enrolment) |
-| Veto | 288k gas |
+| Send a transaction (user operation, transfer) | **258k gas** |
+| Signature check by another contract (ERC-1271) | 108–112k gas, plus the signature's calldata |
+| Create an account | 193k gas |
+| Request an enrolment or recovery by email | 8.24–8.30M gas |
+| Execute it after the delay | 123k gas (recovery), 141k (enrolment) |
+| Veto | 266k gas |
 | Email proof size | 113–115 KB |
 | Signature size | 5,682 bytes |
 
@@ -76,7 +76,7 @@ Details are in [gas and timings](docs/gas.md).
 | layer | what it does | where |
 |---|---|---|
 | **Mera** | Turns your passkey into a 32-byte secret, in the browser. | `packages/sdk` |
-| **leanSPHINCS** | Turns that secret into the account's key, and signs 32-byte hashes with it. | `crates/mze-sign`, `LeanSphincsVerifier` |
+| **leanSPHINCS** | Turns that secret into the account's key, and signs 32-byte hashes with it. | `crates/mze-sign`, `ethereum/lean-sphincs` |
 | **Smart account** | Holds the key's hash and checks signatures: transactions (ERC-4337), checks by other contracts (ERC-1271), key changes from email recovery. | `HashSigAccount` (OpenZeppelin) |
 
 ```mermaid
@@ -89,7 +89,7 @@ flowchart LR
     subgraph monad["Monad"]
         entry --> account["HashSigAccount<br/>OpenZeppelin Account"]
         app -->|"isValidSignature (ERC-1271)"| account
-        account -->|"verify (ERC-7913)"| verifier["LeanSphincsVerifier"]
+        account -->|"checks with"| verifier["LeanSphincs<br/>(inherited, unchanged)"]
         module["EmailRecoveryModule"] -->|"new key, after the delay"| account
         module -->|"STARK proof"| dkim["DkimEmail100Verifier"]
         module -->|"DKIM key"| registry["DkimKeyRegistry"]
@@ -115,7 +115,7 @@ Design: [design](docs/design.md), [threat model](docs/threat-model.md),
 
 | path | |
 |---|---|
-| [`contracts`](contracts) | `HashSigAccount` (OpenZeppelin `Account`), `LeanSphincsVerifier` (ERC-7913), `HashSigAccountFactory`, `EmailRecoveryModule`, `DkimKeyRegistry`, `DkimEmail100Verifier` (Foundry + Halmos). |
+| [`contracts`](contracts) | `HashSigAccount` (OpenZeppelin `Account`), `LeanSphincsVerifier` (ERC-7913, for other accounts), `HashSigAccountFactory`, `EmailRecoveryModule`, `DkimKeyRegistry`, `DkimEmail100Verifier` (Foundry + Halmos). |
 | [`crates/mze-air`](crates/mze-air) | The email statement as a STARK, its prover (`mze-prove`) and the generated verifier. |
 | [`crates/mze-dkim`](crates/mze-dkim) | `.eml` parsing, DKIM canonicalization and verification, and the prover's witness (`mze-witness`). |
 | [`crates/mze-sign`](crates/mze-sign) | leanSPHINCS keys, including from a passkey's PRF output, and account signatures (`mze-sign`). |

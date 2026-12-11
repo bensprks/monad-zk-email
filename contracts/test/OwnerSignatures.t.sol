@@ -9,7 +9,6 @@ import {MessageHashUtils} from "openzeppelin/utils/cryptography/MessageHashUtils
 
 import {HashSigAccount} from "../src/HashSigAccount.sol";
 import {PackedUserOperation} from "../src/interfaces/IAccount.sol";
-import {LeanSphincsVerifier} from "../src/LeanSphincsVerifier.sol";
 import {MockEntryPoint} from "./mocks/MockEntryPoint.sol";
 
 /// @title OwnerSignaturesTest
@@ -35,8 +34,7 @@ contract OwnerSignaturesTest is Test {
         vm.chainId(json.readUint(".chainId"));
         deployCodeTo("MockEntryPoint.sol:MockEntryPoint", json.readAddress(".entryPoint"));
         entryPoint = MockEntryPoint(payable(json.readAddress(".entryPoint")));
-        HashSigAccount implementation =
-            new HashSigAccount(IEntryPoint(address(entryPoint)), address(new LeanSphincsVerifier()));
+        HashSigAccount implementation = new HashSigAccount(IEntryPoint(address(entryPoint)), address(0));
         account = _placeClone(implementation, json.readAddress(".account"));
         account.initialize(json.readBytes32(".key0.signerKey"), address(0), "");
         recipient = json.readAddress(".recipient");

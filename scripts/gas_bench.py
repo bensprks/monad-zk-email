@@ -11,10 +11,11 @@ is read from an opcode trace (`debug_traceTransaction`, anvil `--steps-tracing`)
 frame's gas, without intrinsic or calldata cost, and the cost of the `STATICCALL` to the verifier
 as seen by the caller (including any cold account access).
 
-leanSPHINCS: the account is OpenZeppelin's `Account` with an ERC-7913 signer; user operations and
-ERC-1271 (ERC-7739) signatures carry real signatures made by `mze-sign` (crates/mze-sign, the pinned
-Rust signer, built here with `cargo build --release`), checked by a separately deployed
-`LeanSphincsVerifier`. Calls go through ERC-7821 `execute`.
+leanSPHINCS: the account is OpenZeppelin's `Account` with its own one-slot signer; user operations
+and ERC-1271 (ERC-7739) signatures carry real signatures made by `mze-sign` (crates/mze-sign, the
+pinned Rust signer, built here with `cargo build --release`), checked by the implementation's
+inherited `LeanSphincs`. Calls go through ERC-7821 `execute`. `LeanSphincsVerifier`, the ERC-7913
+verifier for other accounts, is measured on its own.
 
 DKIM: the generated 100-bit verifier (`DkimEmail100Verifier`) is measured on its own, on proofs that
 `mze-prove` (crates/mze-air) makes here with the production profile, and inside the module: the
@@ -260,7 +261,8 @@ def bench() -> list[dict]:
         ep = c.deploy("deploy MockEntryPoint (test only)", "test/mocks/MockEntryPoint.sol:MockEntryPoint")
         module = c.deploy("deploy EmailRecoveryModule", "src/EmailRecoveryModule.sol:EmailRecoveryModule", dkim, registry)
         lean = c.deploy("deploy LeanSphincsVerifier (ERC-7913)", "src/LeanSphincsVerifier.sol:LeanSphincsVerifier")
-        impl = c.deploy("deploy HashSigAccount implementation", "src/HashSigAccount.sol:HashSigAccount", ep, lean)
+        impl = c.deploy("deploy HashSigAccount implementation (verifier inherited)", "src/HashSigAccount.sol:HashSigAccount",
+                        ep, ZERO_ADDR)
         factory = c.deploy("deploy HashSigAccountFactory", "src/HashSigAccountFactory.sol:HashSigAccountFactory", impl)
 
         # The verifier on its own: ERC-7913 `verify` on a Rust signature, and upstream's `verify` on a
@@ -378,8 +380,7 @@ def end_to_end(c: Chain, verifier: str):
     c.send(None, registry, "activateKey(bytes32)", slot)
     c.place(module, c.deploy(None, "src/EmailRecoveryModule.sol:EmailRecoveryModule", verifier, registry))
     c.place(ep, c.deploy(None, "test/mocks/MockEntryPoint.sol:MockEntryPoint"))
-    lean = c.deploy(None, "src/LeanSphincsVerifier.sol:LeanSphincsVerifier")
-    impl = c.deploy(None, "src/HashSigAccount.sol:HashSigAccount", ep, lean)
+    impl = c.deploy(None, "src/HashSigAccount.sol:HashSigAccount", ep, ZERO_ADDR)
     run(["cast", "rpc", "anvil_setCode", account,
          "0x363d3d373d3d3d363d73" + impl[2:].lower() + "5af43d82803e903d91602b57fd5bf3", "--rpc-url", c.url])
     init = run(["cast", "calldata", "configure(bytes32,uint64)", emails[0]["commitment"], str(RECOVERY_DELAY)])

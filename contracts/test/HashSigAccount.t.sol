@@ -7,7 +7,6 @@ import {Exec} from "./lib/Exec.sol";
 import {HashSigAccount} from "../src/HashSigAccount.sol";
 import {HashSigAccountFactory} from "../src/HashSigAccountFactory.sol";
 import {PackedUserOperation} from "../src/interfaces/IAccount.sol";
-import {LeanSphincsVerifier} from "../src/LeanSphincsVerifier.sol";
 import {Account as OZAccount} from "openzeppelin/account/Account.sol";
 import {IEntryPoint} from "openzeppelin/interfaces/IERC4337.sol";
 import {Execution} from "openzeppelin/interfaces/draft-IERC7579.sol";
@@ -165,9 +164,11 @@ contract HashSigAccountTest is Base {
         assertEq(address(account.entryPoint()), address(entryPoint));
     }
 
-    function test_SignerIsVerifierAndKey() public view {
-        assertEq(account.signer(), abi.encodePacked(account.verifier(), ownerKey));
+    function test_SignerKeyAndVerifier() public {
         assertEq(account.signerKey(), ownerKey);
+        // With no verifier given, the implementation verifies with its inherited `LeanSphincs`.
+        HashSigAccount impl = new HashSigAccount(IEntryPoint(address(entryPoint)), address(0));
+        assertEq(impl.verifier(), address(impl));
     }
 
     // ---------------------------------------------------------------- ERC-1271 (ERC-7739)
@@ -212,14 +213,13 @@ contract HashSigAccountTest is Base {
     // ---------------------------------------------------------------- real leanSPHINCS signatures
 
     /// Real signatures of user operation hashes by the Rust signer (`crates/mze-sign`), through
-    /// `validateUserOp` of a factory-made account that uses `LeanSphincsVerifier`: accepted for their
+    /// `validateUserOp` of a factory-made account that verifies with its inherited `LeanSphincs`: accepted for their
     /// hash, refused for another hash or with a byte changed.
     function test_RustSignedUserOpsValidate() public {
         string memory json = vm.readFile("test/fixtures/lean-sphincs-userops.json");
         bytes memory publicKey = vm.parseJsonBytes(json, ".publicKey");
-        HashSigAccountFactory real = new HashSigAccountFactory(
-            new HashSigAccount(IEntryPoint(address(entryPoint)), address(new LeanSphincsVerifier()))
-        );
+        HashSigAccountFactory real =
+            new HashSigAccountFactory(new HashSigAccount(IEntryPoint(address(entryPoint)), address(0)));
         HashSigAccount acct = real.createAccount(keccak256(publicKey), address(0), "", "rust-signed");
         PackedUserOperation memory op = buildOp(acct, "");
         for (uint256 i = 0; i < 3; ++i) {

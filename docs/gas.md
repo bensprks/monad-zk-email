@@ -7,8 +7,8 @@ the gas limit, so **charged gas** is read from the sender's balance change.
 
 ## Measured
 
-The account is OpenZeppelin's `Account` with an ERC-7913 signer, and
-`LeanSphincsVerifier` is deployed once beside it. User operations and ERC-1271
+The account is OpenZeppelin's `Account` with its own one-slot signer, which
+verifies with the implementation's inherited `LeanSphincs`. User operations and ERC-1271
 signatures carry real leanSPHINCS signatures, made by `mze-sign`
 (`crates/mze-sign`, the pinned Rust signer, whose output matches upstream's
 Python signer byte for byte). User operations call the account's ERC-7821
@@ -45,56 +45,57 @@ cold account access).
 | deploy MockDkimVerifier (test only) |  | 277,314 |  |  |  |
 | deploy MockEntryPoint (test only) |  | 412,986 |  |  |  |
 | deploy EmailRecoveryModule |  | 1,999,424 |  |  |  |
-| deploy LeanSphincsVerifier (ERC-7913) |  | 2,018,020 |  |  |  |
-| deploy HashSigAccount implementation |  | 1,963,483 |  |  |  |
+| deploy LeanSphincsVerifier (ERC-7913) |  | 1,989,294 |  |  |  |
+| deploy HashSigAccount implementation (verifier inherited) |  | 3,565,692 |  |  |  |
 | deploy HashSigAccountFactory |  | 344,842 |  |  |  |
-| LeanSphincsVerifier.verify (ERC-7913), real signature | 5,892 | 251,430 | 251,430 | 87,603 | 85,692 |
-| LeanSphincs.verify (upstream entry point, reference) | 5,860 | 250,300 | 250,300 | 85,569 |  |
+| LeanSphincsVerifier.verify (ERC-7913), real signature | 5,892 | 251,430 | 251,430 | 87,602 | 85,648 |
+| LeanSphincs.verify (upstream entry point, reference) | 5,860 | 250,300 | 250,300 | 85,525 |  |
 | deploy DkimEmail100Verifier (100-bit DKIM verifier) |  | 20,703,100 |  |  |  |
 | DkimEmail100Verifier.verify (end-to-end test email 0) | 124,356 | 8,049,227 | 4,721,790 |  |  |
 | DkimEmail100Verifier.verify (end-to-end test email 1) | 121,668 | 7,981,578 | 4,613,040 |  |  |
-| end-to-end: module request with the real DkimEmail100Verifier (email 1) | 113,028 | 8,249,884 | 4,515,750 |  |  |
-| end-to-end: veto via handleOp (real leanSPHINCS signature) | 6,532 | 287,833 | 257,680 | 170,659 | 97,648 |
-| end-to-end: module request with the real DkimEmail100Verifier (email 2) | 115,268 | 8,311,436 | 4,604,930 |  |  |
-| end-to-end: module execute (after timelock) | 36 | 132,756 | 21,630 |  |  |
-| end-to-end: handleOp 1-wei transfer by the recovered key | 6,500 | 307,407 | 256,820 | 188,679 | 97,667 |
+| end-to-end: module request with the real DkimEmail100Verifier (email 1) | 113,028 | 8,241,037 | 4,515,750 |  |  |
+| end-to-end: veto via handleOp (real leanSPHINCS signature) | 6,532 | 266,067 | 257,680 | 148,950 | 85,947 |
+| end-to-end: module request with the real DkimEmail100Verifier (email 2) | 115,268 | 8,302,589 | 4,604,930 |  |  |
+| end-to-end: module execute (after timelock) | 36 | 122,844 | 21,630 |  |  |
+| end-to-end: handleOp 1-wei transfer by the recovered key | 6,500 | 285,641 | 256,820 | 166,970 | 85,966 |
 | registry: proposeKey (stores a new 2048-bit modulus) | 516 | 201,511 | 34,560 |  |  |
 | registry: activateKey (after timelock) | 36 | 60,775 | 22,440 |  |  |
 | registry: storeKey (account-chosen modulus) | 324 | 140,469 | 32,070 |  |  |
 | registry: setPolicy (pin) | 100 | 106,481 | 24,070 |  |  |
-| factory: createAccount (clone + initialize + configure) | 260 | 192,493 | 25,520 |  |  |
-| module: request (enrol; mock DKIM verifier) | 452 | 331,321 | 29,960 |  |  |
-| module: execute (after timelock) | 36 | 187,767 | 22,080 |  |  |
-| account: handleOp 1-wei transfer (real leanSPHINCS signature) | 6,500 | 271,646 | 257,840 | 153,630 | 97,618 |
-| account: handleOp 1-wei transfer again (real leanSPHINCS signature) | 6,500 | 271,646 | 257,840 | 153,630 | 97,618 |
-| account: isValidSignature, personal sign (ERC-7739; real leanSPHINCS signature) | 5,796 | 249,750 | 249,750 | 130,032 | 97,827 |
-| account: isValidSignature, EIP-712 struct (ERC-7739; real leanSPHINCS signature) | 5,924 | 254,330 | 254,330 | 133,962 | 97,735 |
-| module: request (recover; mock DKIM verifier) | 452 | 339,744 | 29,960 |  |  |
-| account: veto via handleOp (real leanSPHINCS signature) | 6,532 | 287,999 | 258,340 | 170,561 | 97,550 |
+| factory: createAccount (clone + initialize + configure) | 260 | 192,694 | 25,520 |  |  |
+| module: request (enrol; mock DKIM verifier) | 452 | 330,879 | 29,960 |  |  |
+| module: execute (after timelock) | 36 | 140,555 | 22,080 |  |  |
+| account: handleOp 1-wei transfer (real leanSPHINCS signature) | 6,500 | 257,839 | 257,840 | 131,921 | 85,917 |
+| account: handleOp 1-wei transfer again (real leanSPHINCS signature) | 6,500 | 257,839 | 257,840 | 131,921 | 85,917 |
+| account: isValidSignature, personal sign (ERC-7739; real leanSPHINCS signature) | 5,796 | 249,750 | 249,750 | 108,140 | 86,126 |
+| account: isValidSignature, EIP-712 struct (ERC-7739; real leanSPHINCS signature) | 5,924 | 254,330 | 254,330 | 112,230 | 86,034 |
+| module: request (recover; mock DKIM verifier) | 452 | 330,897 | 29,960 |  |  |
+| account: veto via handleOp (real leanSPHINCS signature) | 6,532 | 266,233 | 258,340 | 148,852 | 85,849 |
 | registry: revokeKey | 36 | 42,213 | 22,440 |  |  |
 
 ### Reading the table
 
 - **Signature bytes.** `userOp.signature` is 5,682 bytes: the 36-byte public
   key and the 5,646-byte leanSPHINCS signature.
-- **The calldata floor sets most of the charge.** A transaction carrying a
+- **The calldata floor sets the charge.** A transaction carrying a
   leanSPHINCS signature has an EIP-7623 calldata floor near 250k on this
-  node. A 1-wei transfer executes 153,630 and is charged 271,646, above its
-  floor of 257,840; the veto executes 170,561 and is charged 287,999.
+  node. A 1-wei transfer executes 131,921 and is charged exactly its floor,
+  257,839; the veto executes 148,852 and rises just above it, to 266,233.
   Whether Monad mainnet applies the EIP-7623 floor as `anvil --network monad`
   does is not checked here.
 - **The signature check.** Inside a user operation, the call to the verifier
-  costs 97.6k: upstream's `verify` (85.6k here; upstream reports 82,952,
-  warm), the cold access to `LeanSphincsVerifier`, the ERC-7913 call through
-  OpenZeppelin's `SignatureChecker`, and the key check. ERC-1271 adds the
-  ERC-7739 nesting: 130.0k execution for a personal-sign hash, 134.0k for an
-  EIP-712 struct.
-- **What OpenZeppelin costs.** Against this repository's earlier hand-written
-  account (verifier inherited, key in one slot), a transfer is charged 271,646
-  instead of 255,469 (+16k, +6%), and an enrolment's `execute` 187,767
-  instead of 140,741, because `SignerERC7913` stores `verifier ‖ key` as
-  `bytes` (three slots instead of one). Deploying the implementation and the
-  verifier costs 1.96M + 2.02M, once.
+  costs 85.9k: upstream's `verify` (85.5k here; upstream reports 82,952,
+  warm) on the already-loaded implementation. ERC-1271 adds the ERC-7739
+  nesting: 108.1k execution for a personal-sign hash, 112.2k for an EIP-712
+  struct.
+- **Signer choice.** With OpenZeppelin's `SignerERC7913` and a separate
+  `LeanSphincsVerifier` (measured on this branch before the change), a
+  transfer was charged 271,646 (execution 153,630), the veto 287,999, ERC-1271
+  130.0k / 134.0k, and an enrolment's `execute` 187,767, because that signer
+  stores `verifier ‖ key` as `bytes` (three slots) and the verifier is a cold
+  call. The one-slot signer removes both. Deploying the implementation, which
+  carries `LeanSphincs`, costs 3.57M once; `LeanSphincsVerifier` alone, for
+  other accounts, 1.99M.
 - **Stateless.** Repeated user operations cost the same; there is no
   one-time-leaf state to write.
 
@@ -188,13 +189,13 @@ thread, peak RSS over all runs):
 
 | operation | charged gas |
 |---|---:|
-| `request` with `DkimEmail100Verifier` (two emails) | 8,249,884 and 8,311,436 |
+| `request` with `DkimEmail100Verifier` (two emails) | 8,241,037 and 8,302,589 |
 | `DkimEmail100Verifier.verify` alone (two other emails) | 8,049,227 and 7,981,578 |
-| `request` with the mock verifier | 331,321 and 339,744 |
-| `execute`, recovery (replaces a key) / enrolment (first key) | 132,756 / 187,767 |
+| `request` with the mock verifier | 330,879 and 330,897 |
+| `execute`, recovery (replaces a key) / enrolment (first key) | 122,844 / 140,555 |
 
 A `request` transaction carries a 113–115 KB proof and is charged above its
-calldata floor (4.5M to 4.6M). It costs 0.20M to 0.33M more than a `verify`
+calldata floor (4.5M to 4.6M). It costs 0.19M to 0.32M more than a `verify`
 call alone, depending on which measurements are paired: the two are measured
 on different emails, and a direct `verify` call also carries the 279 public
 inputs as calldata, which `request` builds on chain. The earlier projection
@@ -202,7 +203,7 @@ inputs as calldata, which `request` builds on chain. The earlier projection
 figure replaces it.
 
 An enrolment's `execute` costs more than a recovery's because it writes the
-account's signer slots from zero.
+account's key slot from zero.
 
 `request` excluding the verifier: checking the account's module and module
 epoch, resolving the key and any due rotation (registry call, cold
