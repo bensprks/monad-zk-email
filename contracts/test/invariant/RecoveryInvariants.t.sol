@@ -2,6 +2,8 @@
 pragma solidity ^0.8.30;
 
 import {Test} from "forge-std/Test.sol";
+import {IEntryPoint} from "openzeppelin/interfaces/IERC4337.sol";
+import {Exec} from "../lib/Exec.sol";
 
 import {DkimKeyRegistry} from "../../src/DkimKeyRegistry.sol";
 import {EmailRecoveryModule} from "../../src/EmailRecoveryModule.sol";
@@ -84,7 +86,7 @@ abstract contract RecoveryWorld is Test {
     function ownerCall(bytes memory data) internal {
         PackedUserOperation memory op;
         op.sender = address(account);
-        op.callData = abi.encodeCall(HashSigAccount.execute, (address(account), 0, data));
+        op.callData = Exec.one(address(account), 0, data);
         (bytes32 P, bytes32 root) = MockSig.publicKey("owner-key");
         op.signature = MockSig.sign(P, root, entryPoint.getUserOpHash(op));
         entryPoint.handleOp(op);
@@ -162,9 +164,7 @@ contract RecoveryHandler is RecoveryWorld {
     function veto() external {
         if (!_ownerCanSign()) return;
         try this.ownerCallExternal(
-            abi.encodeCall(
-                HashSigAccount.execute, (address(module), 0, abi.encodeCall(EmailRecoveryModule.veto, ()))
-            )
+            Exec.one(address(module), 0, abi.encodeCall(EmailRecoveryModule.veto, ()))
         ) {}
             catch {}
     }
@@ -200,8 +200,9 @@ contract RecoveryInvariantsTest is RecoveryWorld {
 
         registry = new DkimKeyRegistry(address(this), GOV_DELAY);
         module = new EmailRecoveryModule(dkimVerifier, registry);
-        HashSigAccountFactory factory =
-            new HashSigAccountFactory(new HashSigAccount(address(entryPoint), new MockLeanSphincsVerifier()));
+        HashSigAccountFactory factory = new HashSigAccountFactory(
+            new HashSigAccount(IEntryPoint(address(entryPoint)), address(new MockLeanSphincsVerifier()))
+        );
         handler = new RecoveryHandler(registry, module, entryPoint);
         account = factory.createAccount(
             handler.ownerKey(),

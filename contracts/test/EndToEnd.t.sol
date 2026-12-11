@@ -6,6 +6,7 @@ import {HashSigAccount} from "../src/HashSigAccount.sol";
 import {PackedUserOperation} from "../src/interfaces/IAccount.sol";
 import {MockEntryPoint} from "./mocks/MockEntryPoint.sol";
 import {Base} from "./Base.t.sol";
+import {Exec} from "./lib/Exec.sol";
 
 /// @notice The account's whole life through the EntryPoint and the recovery module. Signatures are
 ///         the mock leanSPHINCS verifier's and the DKIM proof verifier is the mock; real leanSPHINCS
@@ -28,7 +29,7 @@ contract EndToEndTest is Base {
 
         // Everyday use.
         exec(account, deviceA, address(0xB0B), "");
-        userOp(account, deviceA, abi.encodeCall(HashSigAccount.execute, (address(0xB0B), 1 ether / 4, "")));
+        userOp(account, deviceA, Exec.one(address(0xB0B), 1 ether / 4, ""));
         assertEq(address(0xB0B).balance, 1 ether / 4);
 
         // Someone with access to the mailbox tries to take over; the device vetoes.
@@ -47,12 +48,11 @@ contract EndToEndTest is Base {
         module.execute(address(account));
         assertEq(account.signerKey(), deviceB);
 
-        userOp(account, deviceB, abi.encodeCall(HashSigAccount.execute, (address(0xB0B), 1 ether / 4, "")));
+        userOp(account, deviceB, Exec.one(address(0xB0B), 1 ether / 4, ""));
         assertEq(address(0xB0B).balance, 1 ether / 2);
 
         // Device A's signatures no longer authorize anything.
-        PackedUserOperation memory op =
-            signedOp(account, deviceA, abi.encodeCall(HashSigAccount.execute, (address(0xB0B), 1, "")));
+        PackedUserOperation memory op = signedOp(account, deviceA, Exec.one(address(0xB0B), 1, ""));
         vm.expectRevert(abi.encodeWithSelector(MockEntryPoint.ValidationFailed.selector, 1));
         entryPoint.handleOp(op);
     }

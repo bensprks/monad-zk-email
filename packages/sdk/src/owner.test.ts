@@ -1,5 +1,5 @@
-// The owner paths (ERC-1271, relayed calls) and passkey-derived keys, against the fixture the
-// Solidity tests verify with real signatures (`crates/mze-sign/tests/owner.rs`).
+// The owner paths (ERC-7821 calls, ERC-7739 signatures), passkey-derived keys, export and eject,
+// against the fixture the Solidity tests verify with real signatures (`crates/mze-sign/tests/owner.rs`).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -7,28 +7,25 @@ import { test } from "node:test";
 import type { WebAuthnClient } from "@category-labs/mera";
 
 import {
+  ACCOUNT_SIGNATURE_BYTES,
+  accountDomain,
   type Call,
   createPasskeyKeySeed,
+  domainSeparator,
   encodeCalls,
-  executeMessage,
+  encodeExecute,
+  encodeTypedDataSignature,
+  exportPasskeySecret,
   getPasskeyKeySeed,
   type Hex,
-  keccak256,
-  message,
+  personalSignDigest,
   prfSalt,
   seedFromPrf,
-  signedHashMessage,
+  setSignerCall,
   signerKey,
-  Tag,
+  typedDataHash,
+  typedDataSignDigest,
 } from "./index.ts";
-
-type Batch = {
-  calls: { target: Hex; value: Hex; data: Hex }[];
-  callsHash: Hex;
-  nonce: number;
-  deadline: number;
-  m0: Hex;
-};
 const fixture = JSON.parse(
   readFileSync(new URL("../../../contracts/test/fixtures/owner-signatures.json", import.meta.url), "utf8"),
 );
@@ -46,19 +43,32 @@ test("seeds come from the PRF output, per index", async () => {
   await assert.rejects(seedFromPrf(prf, -1));
 });
 
-test("ERC-1271 message", () => {
-  const { hash, m0 } = fixture.signedHash;
-  assert.equal(signedHashMessage(chainId, fixture.account, hash), m0);
-  assert.notEqual(signedHashMessage(chainId + 1n, fixture.account, hash), m0);
-  assert.equal(hex(message(m0, Tag.SignedHash)), `${m0}00000001`);
+test("ERC-7739 digests and typed-data signature", () => {
+  const account = accountDomain(chainId, fixture.account);
+  assert.equal(domainSeparator(account), fixture.accountSeparator);
+  const t = fixture.typedData;
+  assert.equal(
+    domainSeparator({ name: "CommunityPassport", version: "1", chainId, verifyingContract: t.app }),
+    t.appSeparator,
+  );
+  assert.equal(typedDataHash(t.appSeparator, t.contentsHash), t.hash);
+  assert.equal(typedDataSignDigest(account, t.appSeparator, t.contentsHash, t.contentsType), t.digest);
+  const inner: Hex = t.signature.slice(0, 2 + 2 * ACCOUNT_SIGNATURE_BYTES);
+  assert.equal(encodeTypedDataSignature(inner, t.appSeparator, t.contentsHash, t.contentsType), t.signature);
+  assert.throws(() => typedDataSignDigest(account, t.appSeparator, t.contentsHash, "Grant"));
+  assert.throws(() => typedDataSignDigest(account, t.appSeparator, t.contentsHash, "(uint256 x)"));
+
+  const p = fixture.personalSign;
+  assert.equal(personalSignDigest(account, p.hash), p.digest);
+  assert.notEqual(personalSignDigest(accountDomain(chainId, fixture.recipient), p.hash), p.digest);
+  assert.equal(p.signature.length, 2 + 2 * ACCOUNT_SIGNATURE_BYTES);
 });
 
-test("relayed batch messages and call encoding", () => {
-  for (const b of fixture.batches as Batch[]) {
-    const calls: Call[] = b.calls.map((c) => ({ target: c.target, value: BigInt(c.value), data: c.data }));
-    assert.equal(hex(keccak256(encodeCalls(calls))), b.callsHash);
-    assert.equal(executeMessage(chainId, fixture.account, calls, BigInt(b.nonce), BigInt(b.deadline)), b.m0);
-  }
+test("ERC-7821 callData, and eject by setSigner", () => {
+  const transfer: Call = { target: fixture.recipient, value: 1n, data: "0x" };
+  const rotate = setSignerCall(fixture.account, fixture.key1.signerKey);
+  assert.equal(encodeExecute([transfer, rotate]), fixture.ops[0].callData);
+  assert.equal(encodeExecute([transfer]), fixture.ops[1].callData);
   // Calldata of 0, 31, 32 and 33 bytes pads to whole words.
   for (const n of [0, 31, 32, 33]) {
     const enc = encodeCalls([{ target: fixture.recipient, value: 0n, data: hex(new Uint8Array(n).fill(1)) }]);
@@ -94,4 +104,11 @@ test("Mera passkeys give the fixture's keys", async () => {
   const got = await getPasskeyKeySeed({ rpId: "passport.example", index: 1, webAuthnClient: client });
   assert.equal(hex(got.seed), fixture.key1.seed);
   assert.ok(client.salts.length >= 2 && client.salts.every((s) => hex(s) === fixture.prfSalt));
+});
+
+test("export gives the secret every key's seed comes from", async () => {
+  const client = fakePasskey();
+  const { secret } = await exportPasskeySecret({ rpId: "passport.example", webAuthnClient: client });
+  assert.equal(secret, fixture.prfOutput);
+  assert.equal(hex(await seedFromPrf(bytes(secret), 1)), fixture.key1.seed);
 });

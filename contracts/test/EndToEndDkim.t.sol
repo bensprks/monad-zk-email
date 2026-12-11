@@ -9,7 +9,8 @@ import {EmailRecoveryModule} from "../src/EmailRecoveryModule.sol";
 import {HashSigAccount} from "../src/HashSigAccount.sol";
 import {HashSigAccountFactory} from "../src/HashSigAccountFactory.sol";
 import {PackedUserOperation} from "../src/interfaces/IAccount.sol";
-import {ILeanSphincsVerifier} from "../src/interfaces/ILeanSphincsVerifier.sol";
+import {LeanSphincsVerifier} from "../src/LeanSphincsVerifier.sol";
+import {IEntryPoint} from "openzeppelin/interfaces/IERC4337.sol";
 import {DkimEmail100Verifier} from "../src/verifier/DkimEmail100Verifier.sol";
 import {MockEntryPoint} from "./mocks/MockEntryPoint.sol";
 
@@ -68,7 +69,8 @@ contract EndToEndDkimTest is Test {
             ops.readAddress(".module")
         );
         module = EmailRecoveryModule(ops.readAddress(".module"));
-        implementation = new HashSigAccount(address(entryPoint), ILeanSphincsVerifier(address(0)));
+        implementation =
+            new HashSigAccount(IEntryPoint(address(entryPoint)), address(new LeanSphincsVerifier()));
 
         deviceA = ops.readBytes32(".deviceA.signerKey");
         deviceB = ops.readBytes32(".deviceB.signerKey");

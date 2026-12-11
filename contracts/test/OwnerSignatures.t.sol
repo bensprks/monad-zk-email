@@ -2,214 +2,167 @@
 pragma solidity ^0.8.30;
 
 import {Test} from "forge-std/Test.sol";
+import {stdJson} from "forge-std/StdJson.sol";
+import {IERC1271} from "openzeppelin/interfaces/IERC1271.sol";
+import {IEntryPoint} from "openzeppelin/interfaces/IERC4337.sol";
+import {MessageHashUtils} from "openzeppelin/utils/cryptography/MessageHashUtils.sol";
 
 import {HashSigAccount} from "../src/HashSigAccount.sol";
 import {PackedUserOperation} from "../src/interfaces/IAccount.sol";
-import {ILeanSphincsVerifier} from "../src/interfaces/ILeanSphincsVerifier.sol";
+import {LeanSphincsVerifier} from "../src/LeanSphincsVerifier.sol";
+import {MockEntryPoint} from "./mocks/MockEntryPoint.sol";
 
-/// @notice The account as an owner contract, with no ERC-4337: real leanSPHINCS signatures, from keys
-///         derived from a passkey PRF output, for `isValidSignature` and `executeWithSig`.
-/// @dev `test/fixtures/owner-signatures.json` is written by `UPDATE_FIXTURES=1 cargo test -p mze-sign`
-///      (`crates/mze-sign/tests/owner.rs`). Its messages name a fixed account address and chain, so the
-///      account is the factory's ERC-1167 clone of the implementation, written there with `vm.etch`.
+/// @title OwnerSignaturesTest
+/// @notice The account as an owner of other contracts, with real leanSPHINCS signatures from keys
+///         derived from a (test-only) passkey PRF output by the Rust signer
+///         (`crates/mze-sign/tests/owner.rs`): ERC-1271 through ERC-7739 for an app's EIP-712 struct
+///         and for a personal-sign message, and ERC-7821 user operations that rotate the key.
+/// @dev The signatures bind the account's address, so the account is placed at the fixture's address
+///      as the factory's ERC-1167 clone of the implementation, as in `EndToEndDkim.t.sol`.
 contract OwnerSignaturesTest is Test {
-    string private constant FIXTURE = "test/fixtures/owner-signatures.json";
-    bytes4 private constant MAGIC = 0x1626ba7e;
+    using stdJson for string;
+
+    bytes4 private constant MAGIC = IERC1271.isValidSignature.selector;
     bytes4 private constant INVALID = 0xffffffff;
-    address private constant RELAYER = address(0x5E1A7E);
 
     string private json;
-    HashSigAccount private implementation;
+    MockEntryPoint private entryPoint;
     HashSigAccount private account;
-    bytes32 private key0;
-    bytes32 private key1;
+    address private recipient;
 
     function setUp() public {
-        json = vm.readFile(FIXTURE);
-        vm.chainId(vm.parseJsonUint(json, ".chainId"));
-        vm.warp(1_800_000_000);
-        // No EntryPoint: the account is driven only by relayed batches and asked about signatures.
-        implementation = new HashSigAccount(address(0), ILeanSphincsVerifier(address(0)));
-        key0 = vm.parseJsonBytes32(json, ".key0.signerKey");
-        key1 = vm.parseJsonBytes32(json, ".key1.signerKey");
-        account = _placeAccount(vm.parseJsonAddress(json, ".account"), key0);
+        json = vm.readFile("test/fixtures/owner-signatures.json");
+        vm.chainId(json.readUint(".chainId"));
+        deployCodeTo("MockEntryPoint.sol:MockEntryPoint", json.readAddress(".entryPoint"));
+        entryPoint = MockEntryPoint(payable(json.readAddress(".entryPoint")));
+        HashSigAccount implementation =
+            new HashSigAccount(IEntryPoint(address(entryPoint)), address(new LeanSphincsVerifier()));
+        account = _placeClone(implementation, json.readAddress(".account"));
+        account.initialize(json.readBytes32(".key0.signerKey"), address(0), "");
+        recipient = json.readAddress(".recipient");
         vm.deal(address(account), 1 ether);
+
+        assertEq(json.readBytes32(".key0.signerKey"), keccak256(json.readBytes(".key0.publicKey")));
+        (, string memory name, string memory version,,,,) = account.eip712Domain();
+        assertEq(name, "HashSigAccount");
+        assertEq(version, "1");
     }
 
-    function _placeAccount(address where, bytes32 key) private returns (HashSigAccount a) {
+    /// An app's EIP-712 digest of a struct, computed here from its fields, is signed by the account
+    /// through ERC-7739's nested `TypedDataSign`.
+    function test_TypedDataSignature() public view {
+        bytes32 hash = _grantHash();
+        assertEq(hash, json.readBytes32(".typedData.hash"));
+        bytes memory sig = json.readBytes(".typedData.signature");
+        assertEq(account.isValidSignature(hash, sig), MAGIC);
+        // Another digest, or the bare inner signature, is refused.
+        assertEq(account.isValidSignature(hash ^ bytes32(uint256(1)), sig), INVALID);
+        assertEq(account.isValidSignature(hash, _slice(sig, 0, 5682)), INVALID);
+        // A byte changed anywhere: the leanSPHINCS signature, the separator, the contents or the type.
+        uint256[5] memory offsets = [uint256(100), 5682 + 3, 5682 + 32 + 3, 5682 + 64 + 3, sig.length - 1];
+        for (uint256 i = 0; i < offsets.length; ++i) {
+            bytes memory bad = bytes.concat(sig);
+            bad[offsets[i]] ^= 0x01;
+            assertEq(account.isValidSignature(hash, bad), INVALID);
+        }
+    }
+
+    /// A personal-sign (EIP-191) message hash, signed through ERC-7739's `PersonalSign`.
+    function test_PersonalSignSignature() public view {
+        bytes32 hash =
+            MessageHashUtils.toEthSignedMessageHash(bytes(json.readString(".personalSign.message")));
+        assertEq(hash, json.readBytes32(".personalSign.hash"));
+        bytes memory sig = json.readBytes(".personalSign.signature");
+        assertEq(account.isValidSignature(hash, sig), MAGIC);
+        assertEq(account.isValidSignature(hash ^ bytes32(uint256(1)), sig), INVALID);
+        // A signature of the hash itself (as a user operation would be) is not a 1271 signature of it.
+        bytes32 h = json.readBytes32(".ops[0].userOpHash");
+        assertEq(account.isValidSignature(h, json.readBytes(".ops[0].signature")), INVALID);
+    }
+
+    /// The same signatures are refused by another account with the same key.
+    function test_SignaturesBindTheAccount() public {
+        HashSigAccount other = _placeClone(HashSigAccount(payable(_implementation())), address(0xA11CE2));
+        other.initialize(json.readBytes32(".key0.signerKey"), address(0), "");
+        assertEq(other.signerKey(), account.signerKey());
+        assertEq(other.isValidSignature(_grantHash(), json.readBytes(".typedData.signature")), INVALID);
+        assertEq(
+            other.isValidSignature(
+                json.readBytes32(".personalSign.hash"), json.readBytes(".personalSign.signature")
+            ),
+            INVALID
+        );
+    }
+
+    /// Key 0 sends 1 wei and rotates to key 1 in one ERC-7821 batch; then key 1 signs and key 0 no longer does,
+    /// for user operations and for ERC-1271.
+    function test_RotateByBatch() public {
+        entryPoint.handleOp(_op(0));
+        assertEq(account.signerKey(), json.readBytes32(".key1.signerKey"));
+        assertEq(recipient.balance, 1);
+        entryPoint.handleOp(_op(1));
+        assertEq(recipient.balance, 2);
+        PackedUserOperation memory retired = _op(2);
+        vm.expectRevert(abi.encodeWithSelector(MockEntryPoint.ValidationFailed.selector, 1));
+        entryPoint.handleOp(retired);
+        assertEq(account.isValidSignature(_grantHash(), json.readBytes(".typedData.signature")), INVALID);
+    }
+
+    function _grantHash() private view returns (bytes32) {
+        bytes32 appSeparator = keccak256(
+            abi.encode(
+                keccak256(
+                    "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
+                ),
+                keccak256("CommunityPassport"),
+                keccak256("1"),
+                block.chainid,
+                json.readAddress(".typedData.app")
+            )
+        );
+        assertEq(appSeparator, json.readBytes32(".typedData.appSeparator"));
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256(bytes(json.readString(".typedData.contentsType"))),
+                json.readAddress(".typedData.grantee"),
+                json.readBytes32(".typedData.scope"),
+                uint64(json.readUint(".typedData.expiry"))
+            )
+        );
+        assertEq(structHash, json.readBytes32(".typedData.contentsHash"));
+        return MessageHashUtils.toTypedDataHash(appSeparator, structHash);
+    }
+
+    function _op(uint256 i) private view returns (PackedUserOperation memory op) {
+        string memory p = string.concat(".ops[", vm.toString(i), "]");
+        op.sender = address(account);
+        op.nonce = json.readUint(string.concat(p, ".nonce"));
+        op.callData = json.readBytes(string.concat(p, ".callData"));
+        op.signature = json.readBytes(string.concat(p, ".signature"));
+        assertEq(entryPoint.getUserOpHash(op), json.readBytes32(string.concat(p, ".userOpHash")));
+    }
+
+    function _implementation() private view returns (address impl) {
+        bytes memory code = address(account).code;
+        assembly ("memory-safe") {
+            impl := shr(96, mload(add(code, 0x2a)))
+        }
+    }
+
+    function _placeClone(HashSigAccount implementation, address where) private returns (HashSigAccount) {
         vm.etch(
             where,
             abi.encodePacked(
                 hex"363d3d373d3d3d363d73", address(implementation), hex"5af43d82803e903d91602b57fd5bf3"
             )
         );
-        a = HashSigAccount(payable(where));
-        a.initialize(key, address(0), "");
+        return HashSigAccount(payable(where));
     }
 
-    function _batch(uint256 i)
-        private
-        view
-        returns (HashSigAccount.Call[] memory calls, uint256 nonce, uint256 deadline, bytes memory sig)
-    {
-        string memory b = string.concat(".batches[", vm.toString(i), "]");
-        uint256 n = _count(b);
-        calls = new HashSigAccount.Call[](n);
-        for (uint256 j = 0; j < n; ++j) {
-            string memory c = string.concat(b, ".calls[", vm.toString(j), "]");
-            calls[j] = HashSigAccount.Call({
-                target: vm.parseJsonAddress(json, string.concat(c, ".target")),
-                value: uint256(vm.parseJsonBytes32(json, string.concat(c, ".value"))),
-                data: vm.parseJsonBytes(json, string.concat(c, ".data"))
-            });
+    function _slice(bytes memory b, uint256 from, uint256 to) private pure returns (bytes memory out) {
+        out = new bytes(to - from);
+        for (uint256 i = 0; i < out.length; ++i) {
+            out[i] = b[from + i];
         }
-        nonce = vm.parseJsonUint(json, string.concat(b, ".nonce"));
-        deadline = vm.parseJsonUint(json, string.concat(b, ".deadline"));
-        sig = vm.parseJsonBytes(json, string.concat(b, ".signature"));
-    }
-
-    function _count(string memory b) private view returns (uint256 n) {
-        while (vm.keyExistsJson(json, string.concat(b, ".calls[", vm.toString(n), "]"))) ++n;
-    }
-
-    function _relay(uint256 i) private {
-        (HashSigAccount.Call[] memory calls, uint256 nonce, uint256 deadline, bytes memory sig) = _batch(i);
-        vm.prank(RELAYER);
-        account.executeWithSig(calls, nonce, deadline, sig);
-    }
-
-    // ---------------------------------------------------------------- keys from a passkey
-
-    function test_KeysComeFromThePasskeyFixture() public view {
-        assertEq(account.signerKey(), key0);
-        assertTrue(key0 != key1);
-        assertEq(vm.parseJsonBytes32(json, ".prfSalt"), sha256("monad-zk-email.leansphincs.prf.v1"));
-        assertEq(
-            vm.parseJsonBytes32(json, ".key0.seed"),
-            sha256(abi.encodePacked("MZES", uint32(1), vm.parseJsonBytes32(json, ".prfOutput"), uint32(0)))
-        );
-        assertEq(
-            vm.parseJsonBytes32(json, ".key1.seed"),
-            sha256(abi.encodePacked("MZES", uint32(1), vm.parseJsonBytes32(json, ".prfOutput"), uint32(1)))
-        );
-        assertEq(keccak256(vm.parseJsonBytes(json, ".key0.publicKey")), key0);
-    }
-
-    // ---------------------------------------------------------------- ERC-1271
-
-    function test_IsValidSignatureAcceptsTheKeysSignature() public view {
-        bytes32 hash = vm.parseJsonBytes32(json, ".signedHash.hash");
-        assertEq(account.signedHashMessage(hash), vm.parseJsonBytes32(json, ".signedHash.m0"));
-        assertEq(account.isValidSignature(hash, vm.parseJsonBytes(json, ".signedHash.signature")), MAGIC);
-    }
-
-    function test_IsValidSignatureBindsHashTagAccountAndChain() public {
-        bytes32 hash = vm.parseJsonBytes32(json, ".signedHash.hash");
-        bytes memory sig = vm.parseJsonBytes(json, ".signedHash.signature");
-
-        assertEq(account.isValidSignature(bytes32(uint256(hash) ^ 1), sig), INVALID);
-        // The same key's signature of the same 32 bytes, tagged as a user operation.
-        assertEq(
-            account.isValidSignature(hash, vm.parseJsonBytes(json, ".signedHash.userOpSignature")), INVALID
-        );
-        // Another account of the same key.
-        HashSigAccount other = _placeAccount(address(0xa11ce2), key0);
-        assertEq(other.isValidSignature(hash, sig), INVALID);
-        // Another chain.
-        vm.chainId(1);
-        assertEq(account.isValidSignature(hash, sig), INVALID);
-    }
-
-    function test_IsValidSignatureRejectsMutations() public view {
-        bytes32 hash = vm.parseJsonBytes32(json, ".signedHash.hash");
-        bytes memory sig = vm.parseJsonBytes(json, ".signedHash.signature");
-        // One bit in the key, the first and last signature bytes, and a byte in every 512.
-        for (uint256 i = 0; i < sig.length; i += (i < 36 ? 35 : 512)) {
-            bytes memory bad = bytes.concat(sig);
-            bad[i] ^= 0x01;
-            assertEq(account.isValidSignature(hash, bad), INVALID);
-        }
-        bytes memory last = bytes.concat(sig);
-        last[last.length - 1] ^= 0x80;
-        assertEq(account.isValidSignature(hash, last), INVALID);
-        assertEq(account.isValidSignature(hash, bytes.concat(sig, hex"00")), INVALID);
-    }
-
-    // ---------------------------------------------------------------- relayed batches
-
-    function test_ExecuteMessageMatchesFixture() public view {
-        for (uint256 i = 0; i < 3; ++i) {
-            (HashSigAccount.Call[] memory calls, uint256 nonce, uint256 deadline,) = _batch(i);
-            string memory b = string.concat(".batches[", vm.toString(i), "]");
-            assertEq(keccak256(abi.encode(calls)), vm.parseJsonBytes32(json, string.concat(b, ".callsHash")));
-            assertEq(
-                this.executeMessageOf(calls, nonce, deadline),
-                vm.parseJsonBytes32(json, string.concat(b, ".m0"))
-            );
-        }
-    }
-
-    /// @dev `executeMessage` takes calldata; a call through `this` provides it.
-    function executeMessageOf(HashSigAccount.Call[] calldata calls, uint256 nonce, uint256 deadline)
-        external
-        view
-        returns (bytes32)
-    {
-        return account.executeMessage(calls, nonce, deadline);
-    }
-
-    /// Key 0 pays and rotates to key 1 in one relayed batch; key 1's batch, signed with a lower
-    /// nonce, runs after it; key 0 is then retired.
-    function test_RelayedBatchesRotateAndRetire() public {
-        address recipient = vm.parseJsonAddress(json, ".recipient");
-
-        _relay(0);
-        assertEq(recipient.balance, 1);
-        assertEq(account.signerKey(), key1);
-        assertTrue(account.isNonceSpent(7));
-        assertFalse(account.isNonceSpent(3));
-
-        (HashSigAccount.Call[] memory calls, uint256 nonce, uint256 deadline, bytes memory sig) = _batch(0);
-        vm.expectRevert(HashSigAccount.NonceAlreadySpent.selector);
-        account.executeWithSig(calls, nonce, deadline, sig);
-
-        _relay(1);
-        assertEq(recipient.balance, 2);
-
-        (calls, nonce, deadline, sig) = _batch(2);
-        vm.expectRevert(HashSigAccount.InvalidSignature.selector);
-        account.executeWithSig(calls, nonce, deadline, sig);
-        assertFalse(account.isNonceSpent(nonce));
-    }
-
-    function test_RelayedBatchBindsEveryField() public {
-        _relay(0); // rotates to key 1
-        (HashSigAccount.Call[] memory calls, uint256 nonce, uint256 deadline, bytes memory sig) = _batch(1);
-
-        calls[0].value = 2;
-        vm.expectRevert(HashSigAccount.InvalidSignature.selector);
-        account.executeWithSig(calls, nonce, deadline, sig);
-        calls[0].value = 1;
-
-        vm.expectRevert(HashSigAccount.InvalidSignature.selector);
-        account.executeWithSig(calls, nonce + 1, deadline, sig);
-        vm.expectRevert(HashSigAccount.InvalidSignature.selector);
-        account.executeWithSig(calls, nonce, deadline - 1, sig);
-
-        vm.warp(deadline + 1);
-        vm.expectRevert(HashSigAccount.SignatureExpired.selector);
-        account.executeWithSig(calls, nonce, deadline, sig);
-
-        vm.warp(deadline);
-        account.executeWithSig(calls, nonce, deadline, sig);
-    }
-
-    function test_NoEntryPoint() public {
-        assertEq(account.entryPoint(), address(0));
-        PackedUserOperation memory op;
-        vm.expectRevert(HashSigAccount.NotEntryPoint.selector);
-        account.validateUserOp(op, bytes32(0), 0);
-        vm.expectRevert(HashSigAccount.NotEntryPointOrSelf.selector);
-        account.execute(address(1), 0, "");
     }
 }

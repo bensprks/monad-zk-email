@@ -5,12 +5,16 @@
 //!
 //! ```text
 //! public key         P[18] || root[18]                          36 bytes
-//! message            m0[32] || tag[4]                           36 bytes
+//! message            hash[32] || 00000000                       36 bytes
 //! account signature  P || root || leanSPHINCS signature[5646]   5,682 bytes
 //! ```
 //!
-//! The tag says what is signed ([`Tag`]): a user operation, a hash for ERC-1271, or a relayed batch
-//! of calls. The account stores `keccak256(P || root)`; the SDK's `signerKey` computes it.
+//! The account is OpenZeppelin's `Account` with an ERC-7913 signer: `LeanSphincsVerifier` checks
+//! an account signature of a 32-byte hash. The hash is the ERC-4337 user operation hash, or for
+//! ERC-1271 an ERC-7739 digest ([`personal_sign_digest`], [`typed_data_sign_digest`]) that binds
+//! the account, so one signature cannot be replayed on another account or as a user operation.
+//! Calls go through ERC-7821 `execute` ([`encode_execute`]). The account stores
+//! `keccak256(P || root)`; the SDK's `signerKey` computes it.
 //!
 //! A seed can come from a passkey: [`seed_from_prf`] turns the passkey's WebAuthn PRF output for
 //! [`prf_salt`] into the seed of key number `index`.
@@ -22,45 +26,26 @@ pub use leansphincs::{
     Error, MESSAGE_LEN, PUBLIC_KEY_LEN, Profile, SEED_LEN, SIGNATURE_LEN, SigningKey,
 };
 
-/// Bytes of an account signature (`userOp.signature`, `isValidSignature`, `executeWithSig`).
+/// Bytes of an account signature (`userOp.signature`, or the signature inside an ERC-7739 one).
 pub const ACCOUNT_SIGNATURE_LEN: usize = PUBLIC_KEY_LEN + SIGNATURE_LEN;
 
 const _: () = assert!(SEED_LEN == 32 && MESSAGE_LEN == 36);
 
-/// What a signature authorizes: the last 4 bytes of the message (`HashSigAccount.TAG_*`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum Tag {
-    /// `m0` is the ERC-4337 user operation hash.
-    UserOp = 0,
-    /// `m0` is [`signed_hash_m0`], for `isValidSignature`.
-    SignedHash = 1,
-    /// `m0` is [`execute_m0`], for `executeWithSig`.
-    Execute = 2,
-}
-
-/// The 36-byte message `m0 || tag`.
+/// The 36-byte message for a 32-byte hash: `hash || 00000000`.
 #[must_use]
-pub fn message(m0: &[u8; 32], tag: Tag) -> [u8; MESSAGE_LEN] {
+pub fn message(hash: &[u8; 32]) -> [u8; MESSAGE_LEN] {
     let mut m = [0; MESSAGE_LEN];
-    m[..32].copy_from_slice(m0);
-    m[32..].copy_from_slice(&(tag as u32).to_be_bytes());
+    m[..32].copy_from_slice(hash);
     m
 }
 
-/// The 36-byte message an account key signs for the user operation hashing to `user_op_hash`.
-#[must_use]
-pub fn user_op_message(user_op_hash: &[u8; 32]) -> [u8; MESSAGE_LEN] {
-    message(user_op_hash, Tag::UserOp)
-}
-
-/// The account signature of `m0 || tag`.
+/// The account signature of `hash`.
 ///
 /// # Errors
 ///
 /// Fails only if the signer's internal search is exhausted (probability negligible).
-pub fn sign(key: &SigningKey, m0: &[u8; 32], tag: Tag) -> Result<Vec<u8>, Error> {
-    let sig = key.sign(&message(m0, tag))?;
+pub fn sign(key: &SigningKey, hash: &[u8; 32]) -> Result<Vec<u8>, Error> {
+    let sig = key.sign(&message(hash))?;
     let mut out = Vec::with_capacity(ACCOUNT_SIGNATURE_LEN);
     out.extend_from_slice(&key.verifying_key().to_bytes());
     out.extend_from_slice(&sig);
@@ -73,18 +58,7 @@ pub fn sign(key: &SigningKey, m0: &[u8; 32], tag: Tag) -> Result<Vec<u8>, Error>
 ///
 /// As [`sign`].
 pub fn sign_user_op(key: &SigningKey, user_op_hash: &[u8; 32]) -> Result<Vec<u8>, Error> {
-    sign(key, user_op_hash, Tag::UserOp)
-}
-
-// ------------------------------------------------------------------ ERC-1271 and relayed calls
-
-/// One call of `executeWithSig`: `HashSigAccount.Call`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Call {
-    pub target: [u8; 20],
-    /// Big-endian `uint256`.
-    pub value: [u8; 32],
-    pub data: Vec<u8>,
+    sign(key, user_op_hash)
 }
 
 #[must_use]
@@ -108,7 +82,22 @@ fn word_addr(a: &[u8; 20]) -> [u8; 32] {
     w
 }
 
-/// `abi.encode(calls)` for a `Call[]`.
+fn pad32(v: &mut Vec<u8>) {
+    v.resize(v.len().div_ceil(32) * 32, 0);
+}
+
+// ------------------------------------------------------------------ calls (ERC-7821)
+
+/// One call: ERC-7579 `Execution`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call {
+    pub target: [u8; 20],
+    /// Big-endian `uint256`.
+    pub value: [u8; 32],
+    pub data: Vec<u8>,
+}
+
+/// `abi.encode(calls)` for an `Execution[]`.
 #[must_use]
 pub fn encode_calls(calls: &[Call]) -> Vec<u8> {
     let tuples: Vec<Vec<u8>> = calls
@@ -120,7 +109,7 @@ pub fn encode_calls(calls: &[Call]) -> Vec<u8> {
             t.extend(word_u64(0x60));
             t.extend(word_u64(c.data.len() as u64));
             t.extend(&c.data);
-            t.resize(t.len() + (32 - c.data.len() % 32) % 32, 0);
+            pad32(&mut t);
             t
         })
         .collect();
@@ -138,54 +127,176 @@ pub fn encode_calls(calls: &[Call]) -> Vec<u8> {
     out
 }
 
-/// `keccak256("HashSigAccount.SignedHash(uint256 chainId,address account,bytes32 hash)")`.
+/// ERC-7821 batch mode: call type `0x01`, no opData.
+pub const BATCH_MODE: [u8; 32] = {
+    let mut m = [0; 32];
+    m[0] = 1;
+    m
+};
+
+/// The account's calldata to run `calls` in order: `execute(BATCH_MODE, abi.encode(calls))`, the
+/// `callData` of a user operation.
 #[must_use]
-pub fn signed_hash_typehash() -> [u8; 32] {
-    keccak256(b"HashSigAccount.SignedHash(uint256 chainId,address account,bytes32 hash)")
+pub fn encode_execute(calls: &[Call]) -> Vec<u8> {
+    let mut data = encode_calls(calls);
+    let len = data.len() as u64;
+    pad32(&mut data);
+    let mut out = keccak256(b"execute(bytes32,bytes)")[..4].to_vec();
+    out.extend(BATCH_MODE);
+    out.extend(word_u64(0x40));
+    out.extend(word_u64(len));
+    out.extend(data);
+    out
 }
 
-/// `keccak256("HashSigAccount.Execute(uint256 chainId,address account,bytes32 callsHash,uint256 nonce,uint256 deadline)")`.
-#[must_use]
-pub fn execute_typehash() -> [u8; 32] {
-    keccak256(
-        b"HashSigAccount.Execute(uint256 chainId,address account,bytes32 callsHash,uint256 nonce,uint256 deadline)",
-    )
+#[cfg(test)]
+#[test]
+fn encode_execute_is_whole_words_after_the_selector() {
+    for n in [0, 1, 31, 32, 33] {
+        let calls = [Call {
+            target: [0; 20],
+            value: [0; 32],
+            data: vec![1; n],
+        }];
+        assert_eq!((encode_execute(&calls).len() - 4) % 32, 0);
+    }
 }
 
-/// `HashSigAccount.signedHashMessage(hash)` on `account` at `chain_id`.
-#[must_use]
-pub fn signed_hash_m0(chain_id: u64, account: &[u8; 20], hash: &[u8; 32]) -> [u8; 32] {
-    keccak256(
-        &[
-            signed_hash_typehash(),
-            word_u64(chain_id),
-            word_addr(account),
-            *hash,
+// ------------------------------------------------------------------ ERC-1271 (ERC-7739)
+
+/// An EIP-712 domain with name, version, chain id and verifying contract (no salt).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Domain {
+    pub name: String,
+    pub version: String,
+    pub chain_id: u64,
+    pub verifying_contract: [u8; 20],
+}
+
+impl Domain {
+    /// The account's own domain: `EIP712("HashSigAccount", "1")` at `account` on `chain_id`.
+    #[must_use]
+    pub fn account(chain_id: u64, account: &[u8; 20]) -> Self {
+        Self {
+            name: "HashSigAccount".into(),
+            version: "1".into(),
+            chain_id,
+            verifying_contract: *account,
+        }
+    }
+
+    /// `abi.encode(keccak(name), keccak(version), chainId, verifyingContract)`.
+    fn fields(&self) -> Vec<u8> {
+        [
+            keccak256(self.name.as_bytes()),
+            keccak256(self.version.as_bytes()),
+            word_u64(self.chain_id),
+            word_addr(&self.verifying_contract),
         ]
-        .concat(),
+        .concat()
+    }
+
+    /// The EIP-712 domain separator.
+    #[must_use]
+    pub fn separator(&self) -> [u8; 32] {
+        let typehash = keccak256(
+            b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)",
+        );
+        keccak256(&[typehash.as_slice(), &self.fields()].concat())
+    }
+}
+
+/// `keccak256("\x19\x01" || separator || struct_hash)`.
+#[must_use]
+pub fn typed_data_hash(separator: &[u8; 32], struct_hash: &[u8; 32]) -> [u8; 32] {
+    keccak256(&[b"\x19\x01".as_slice(), separator, struct_hash].concat())
+}
+
+/// What the key signs so that `isValidSignature(hash, sig)` holds for a personal-sign `hash`
+/// (an EIP-191 message hash): `PersonalSign(bytes prefixed)` under the account's domain.
+#[must_use]
+pub fn personal_sign_digest(account: &Domain, hash: &[u8; 32]) -> [u8; 32] {
+    let typehash = keccak256(b"PersonalSign(bytes prefixed)");
+    typed_data_hash(
+        &account.separator(),
+        &keccak256(&[typehash, *hash].concat()),
     )
 }
 
-/// `HashSigAccount.executeMessage(calls, nonce, deadline)` on `account` at `chain_id`.
+/// The contents name of an ERC-7739 implicit-mode descriptor: `contents_type` up to its first `(`.
+fn contents_name(contents_type: &str) -> &str {
+    let name = contents_type.split('(').next().unwrap_or("");
+    assert!(
+        !name.is_empty() && contents_type.ends_with(')'),
+        "contents type must be `Name(...)...`"
+    );
+    name
+}
+
+/// What the key signs so that `isValidSignature(hash, sig)` holds for the EIP-712 `hash =
+/// typed_data_hash(app_separator, contents_hash)`: `TypedDataSign` nesting the app's struct and
+/// the account's domain. `contents_type` is the app struct's full EIP-712 type, e.g.
+/// `Grant(address grantee,uint256 expiry)`.
 #[must_use]
-pub fn execute_m0(
-    chain_id: u64,
-    account: &[u8; 20],
-    calls: &[Call],
-    nonce: &[u8; 32],
-    deadline: u64,
+pub fn typed_data_sign_digest(
+    account: &Domain,
+    app_separator: &[u8; 32],
+    contents_hash: &[u8; 32],
+    contents_type: &str,
 ) -> [u8; 32] {
-    keccak256(
+    let name = contents_name(contents_type);
+    let typehash = keccak256(
+        format!(
+            "TypedDataSign({name} contents,string name,string version,uint256 chainId,address verifyingContract,bytes32 salt){contents_type}"
+        )
+        .as_bytes(),
+    );
+    let struct_hash = keccak256(
         &[
-            execute_typehash(),
-            word_u64(chain_id),
-            word_addr(account),
-            keccak256(&encode_calls(calls)),
-            *nonce,
-            word_u64(deadline),
+            typehash.as_slice(),
+            contents_hash,
+            &account.fields(),
+            &[0; 32],
         ]
         .concat(),
-    )
+    );
+    typed_data_hash(app_separator, &struct_hash)
+}
+
+/// The ERC-1271 signature for a personal-sign `hash`.
+///
+/// # Errors
+///
+/// As [`sign`].
+pub fn sign_personal(
+    key: &SigningKey,
+    account: &Domain,
+    hash: &[u8; 32],
+) -> Result<Vec<u8>, Error> {
+    sign(key, &personal_sign_digest(account, hash))
+}
+
+/// The ERC-1271 signature for the EIP-712 hash of `contents_hash` under `app_separator`:
+/// `sig || app_separator || contents_hash || contents_type || uint16(len(contents_type))`.
+///
+/// # Errors
+///
+/// As [`sign`].
+pub fn sign_typed_data(
+    key: &SigningKey,
+    account: &Domain,
+    app_separator: &[u8; 32],
+    contents_hash: &[u8; 32],
+    contents_type: &str,
+) -> Result<Vec<u8>, Error> {
+    let digest = typed_data_sign_digest(account, app_separator, contents_hash, contents_type);
+    let len = u16::try_from(contents_type.len()).expect("contents type under 64 KiB");
+    let mut out = sign(key, &digest)?;
+    out.extend_from_slice(app_separator);
+    out.extend_from_slice(contents_hash);
+    out.extend_from_slice(contents_type.as_bytes());
+    out.extend_from_slice(&len.to_be_bytes());
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ keys from a passkey

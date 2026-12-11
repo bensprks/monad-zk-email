@@ -11,11 +11,10 @@ is read from an opcode trace (`debug_traceTransaction`, anvil `--steps-tracing`)
 frame's gas, without intrinsic or calldata cost, and the cost of the `STATICCALL` to the verifier
 as seen by the caller (including any cold account access).
 
-leanSPHINCS: user operations carry real signatures of their hashes, made by `mze-sign`
-(crates/mze-sign, the pinned Rust signer, built here with `cargo build --release`), and the account's
-implementation verifies them with its inherited `LeanSphincs`. The placement choice is measured on
-upstream's Python-signed vectors through `HashSigAccountHarness.validateSignature` (the exact code
-`validateUserOp` runs), with the verifier inherited and with a separately deployed `LeanSphincs`.
+leanSPHINCS: the account is OpenZeppelin's `Account` with an ERC-7913 signer; user operations and
+ERC-1271 (ERC-7739) signatures carry real signatures made by `mze-sign` (crates/mze-sign, the pinned
+Rust signer, built here with `cargo build --release`), checked by a separately deployed
+`LeanSphincsVerifier`. Calls go through ERC-7821 `execute`.
 
 DKIM: the generated 100-bit verifier (`DkimEmail100Verifier`) is measured on its own, on proofs that
 `mze-prove` (crates/mze-air) makes here with the production profile, and inside the module: the
@@ -210,6 +209,36 @@ def rand32(rng: random.Random) -> str:
     return "0x" + rng.getrandbits(256).to_bytes(32, "big").hex()
 
 
+def keccak(data: str) -> str:
+    return run(["cast", "keccak", data])
+
+
+def keccak_text(text: str) -> str:
+    return keccak("0x" + text.encode().hex())
+
+
+def word(x: int) -> str:
+    return "0x" + x.to_bytes(32, "big").hex()
+
+
+def abi_words(words: list[str]) -> str:
+    return "0x" + "".join(w[2:] for w in words)
+
+
+def typed_data_hash(separator: str, struct_hash: str) -> str:
+    return keccak("0x1901" + separator[2:] + struct_hash[2:])
+
+
+ERC7821_BATCH = "0x01" + "00" * 31
+
+
+def execute_calls(calls: list[tuple[str, int, str]]) -> str:
+    """ERC-7821 `execute(batch mode, abi.encode(Execution[]))`."""
+    data = run(["cast", "abi-encode", "f((address,uint256,bytes)[])",
+                "[" + ",".join(f"({t},{v},{d})" for t, v, d in calls) + "]"])
+    return run(["cast", "calldata", "execute(bytes32,bytes)", ERC7821_BATCH, data])
+
+
 USEROP = "(address,uint256,bytes,bytes,bytes32,uint256,bytes32,bytes,bytes)"
 REQUEST = "(address,bytes,bytes,bytes32,uint64,bytes32)"
 ZERO32 = "0x" + "00" * 32
@@ -230,22 +259,18 @@ def bench() -> list[dict]:
         dkim = c.deploy("deploy MockDkimVerifier (test only)", "test/mocks/MockDkimVerifier.sol:MockDkimVerifier")
         ep = c.deploy("deploy MockEntryPoint (test only)", "test/mocks/MockEntryPoint.sol:MockEntryPoint")
         module = c.deploy("deploy EmailRecoveryModule", "src/EmailRecoveryModule.sol:EmailRecoveryModule", dkim, registry)
-        standalone = c.deploy("deploy LeanSphincs (standalone verifier)", "lib/lean-sphincs/evm/src/LeanSphincs.sol:LeanSphincs")
-        impl = c.deploy("deploy HashSigAccount implementation (verifier inherited)", "src/HashSigAccount.sol:HashSigAccount", ep, ZERO_ADDR)
+        lean = c.deploy("deploy LeanSphincsVerifier (ERC-7913)", "src/LeanSphincsVerifier.sol:LeanSphincsVerifier")
+        impl = c.deploy("deploy HashSigAccount implementation", "src/HashSigAccount.sol:HashSigAccount", ep, lean)
         factory = c.deploy("deploy HashSigAccountFactory", "src/HashSigAccountFactory.sol:HashSigAccountFactory", impl)
 
-        # The account's leanSPHINCS check on real signatures, verifier inherited (warm self-call) and
-        # standalone (cold call to another contract). One fresh harness per signature: the first call to
-        # each is the account's first use, as in a user operation.
-        harness = "test/lib/HashSigAccountHarness.sol:HashSigAccountHarness"
-        for mode, verifier in (("inherited", ZERO_ADDR), ("standalone", standalone)):
-            for v in vectors[:2]:
-                key = run(["cast", "keccak", "0x" + v["P"][2:38] + v["root"][2:38]])
-                h = c.deploy(None, harness, ep, verifier, key)
-                sig = "0x" + v["P"][2:38] + v["root"][2:38] + v["sig"][2:]
-                c.send(f"account: leanSPHINCS check, real signature ({mode} verifier, {v['name']})",
-                       h, "validateSignature(bytes32,bytes32,bytes)", v["m0"], v["m1"], sig, trace=True)
-        c.send("LeanSphincs.verify alone (standalone, reference)", standalone,
+        # The verifier on its own: ERC-7913 `verify` on a Rust signature, and upstream's `verify` on a
+        # Python-signed vector (reference).
+        public_key = run([str(MZE_SIGN), "public-key", SIGNER_SEED], cwd=ROOT)
+        key1 = run(["cast", "keccak", public_key])
+        h = rand32(rng)
+        c.send("LeanSphincsVerifier.verify (ERC-7913), real signature", lean, "verify(bytes,bytes32,bytes)",
+               key1, h, run([str(MZE_SIGN), "sign", SIGNER_SEED, h], cwd=ROOT), trace=True)
+        c.send("LeanSphincs.verify (upstream entry point, reference)", lean,
                "verify(bytes32,bytes32,bytes32,bytes32,bytes)", vectors[0]["P"], vectors[0]["root"],
                vectors[0]["m0"], vectors[0]["m1"], vectors[0]["sig"], trace=True)
 
@@ -287,8 +312,6 @@ def bench() -> list[dict]:
             proof = c.call(dkim, "proofFor(uint32[])(bytes)", "[" + ",".join(map(str, inputs)) + "]")
             c.send(label, module, f"request({REQUEST},bytes)", req, proof)
 
-        public_key = run([str(MZE_SIGN), "public-key", SIGNER_SEED], cwd=ROOT)
-        key1 = run(["cast", "keccak", public_key])
         request("module: request (enrol; mock DKIM verifier)", key1)
         c.warp(RECOVERY_DELAY)
         c.send("module: execute (after timelock)", module, "execute(address)", account)
@@ -302,31 +325,36 @@ def bench() -> list[dict]:
             op = f"({account},0,0x,{call_data},{ZERO32},0,{ZERO32},0x,{sig})"
             return c.send(label, ep, f"handleOp({USEROP})", op, trace=True)
 
-        transfer = run(["cast", "calldata", "execute(address,uint256,bytes)", DEV_ADDR, "1", "0x"])
+        transfer = execute_calls([(DEV_ADDR, 1, "0x")])
         first = handle("account: handleOp 1-wei transfer (real leanSPHINCS signature)", transfer)
         handle("account: handleOp 1-wei transfer again (real leanSPHINCS signature)", transfer)
         first["standard_gas"] = 21000 + standard_calldata(first) + first["execution_gas"]
 
-        # The owner paths: a batch relayed by someone else (here the deployer), and ERC-1271.
-        deadline = str(c.now() + 86400)
-        calls = f"[({DEV_ADDR},1,0x)]"
-        for nonce, label in ((0, "first nonce in its word"), (1, "next nonce, same word")):
-            m0 = c.call(account, "executeMessage((address,uint256,bytes)[],uint256,uint256)(bytes32)",
-                        calls, str(nonce), deadline)
-            sig = run([str(MZE_SIGN), "sign-tagged", SIGNER_SEED, "2", m0], cwd=ROOT)
-            c.send(f"account: executeWithSig 1-wei transfer, relayed ({label}; real leanSPHINCS signature)",
-                   account, "executeWithSig((address,uint256,bytes)[],uint256,uint256,bytes)",
-                   calls, str(nonce), deadline, sig, trace=True)
+        # ERC-1271 through ERC-7739, as a contract would ask (sent as a transaction to measure it).
+        account_fields = [keccak_text("HashSigAccount"), keccak_text("1"), word(143), "0x" + "00" * 12 + account[2:]]
+        separator = keccak(abi_words([keccak_text(
+            "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"), *account_fields]))
         hash32 = rand32(rng)
-        sig = run([str(MZE_SIGN), "sign-tagged", SIGNER_SEED, "1",
-                   c.call(account, "signedHashMessage(bytes32)(bytes32)", hash32)], cwd=ROOT)
+        digest = typed_data_hash(separator, keccak(abi_words([keccak_text("PersonalSign(bytes prefixed)"), hash32])))
+        sig = run([str(MZE_SIGN), "sign", SIGNER_SEED, digest], cwd=ROOT)
         assert c.call(account, "isValidSignature(bytes32,bytes)(bytes4)", hash32, sig) == "0x1626ba7e"
-        c.send("account: isValidSignature, sent as a transaction (real leanSPHINCS signature)",
+        c.send("account: isValidSignature, personal sign (ERC-7739; real leanSPHINCS signature)",
+               account, "isValidSignature(bytes32,bytes)", hash32, sig, trace=True)
+        app, contents = rand32(rng), rand32(rng)
+        grant = "Grant(address grantee,bytes32 scope,uint64 expiry)"
+        typehash = keccak_text("TypedDataSign(Grant contents,string name,string version,uint256 chainId,"
+                               "address verifyingContract,bytes32 salt)" + grant)
+        digest = typed_data_hash(app, keccak(abi_words([typehash, contents, *account_fields, ZERO32])))
+        sig = (run([str(MZE_SIGN), "sign", SIGNER_SEED, digest], cwd=ROOT) + app[2:] + contents[2:]
+               + grant.encode().hex() + len(grant).to_bytes(2, "big").hex())
+        hash32 = typed_data_hash(app, contents)
+        assert c.call(account, "isValidSignature(bytes32,bytes)(bytes4)", hash32, sig) == "0x1626ba7e"
+        c.send("account: isValidSignature, EIP-712 struct (ERC-7739; real leanSPHINCS signature)",
                account, "isValidSignature(bytes32,bytes)", hash32, sig, trace=True)
 
         # Recovery started and vetoed by the current key.
         request("module: request (recover; mock DKIM verifier)", "0x" + "22" * 32)
-        veto = run(["cast", "calldata", "execute(address,uint256,bytes)", module, "0", run(["cast", "calldata", "veto()"])])
+        veto = execute_calls([(module, 0, run(["cast", "calldata", "veto()"]))])
         handle("account: veto via handleOp (real leanSPHINCS signature)", veto)
 
         c.send("registry: revokeKey", registry, "revokeKey(bytes32)", k1)
@@ -350,7 +378,8 @@ def end_to_end(c: Chain, verifier: str):
     c.send(None, registry, "activateKey(bytes32)", slot)
     c.place(module, c.deploy(None, "src/EmailRecoveryModule.sol:EmailRecoveryModule", verifier, registry))
     c.place(ep, c.deploy(None, "test/mocks/MockEntryPoint.sol:MockEntryPoint"))
-    impl = c.deploy(None, "src/HashSigAccount.sol:HashSigAccount", ep, ZERO_ADDR)
+    lean = c.deploy(None, "src/LeanSphincsVerifier.sol:LeanSphincsVerifier")
+    impl = c.deploy(None, "src/HashSigAccount.sol:HashSigAccount", ep, lean)
     run(["cast", "rpc", "anvil_setCode", account,
          "0x363d3d373d3d3d363d73" + impl[2:].lower() + "5af43d82803e903d91602b57fd5bf3", "--rpc-url", c.url])
     init = run(["cast", "calldata", "configure(bytes32,uint64)", emails[0]["commitment"], str(RECOVERY_DELAY)])

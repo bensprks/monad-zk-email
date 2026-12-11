@@ -15,8 +15,8 @@ chain never sees your address.
 | | |
 |---|---|
 | **Post-quantum key** | The account signs with leanSPHINCS over Keccak-256. A signature takes ~8 ms in a browser. The scheme is stateless, so the same seed is safe on every device. |
-| **Key from a passkey** | With [Mera](https://github.com/category-labs/mera), your passkey gives the account's key in the browser, on every device the passkey syncs to. Nothing to install or back up. |
-| **Owner of other accounts** | Contracts can ask the account whether it signed something (ERC-1271), and anyone can relay calls it signed. So it can own, for example, a Lens Account, with an app paying the gas. ERC-4337 is optional. |
+| **Key from a passkey** | With [Mera](https://github.com/category-labs/mera), your passkey gives the account's key in the browser, on every device the passkey syncs to. You can export the secret behind it, or move the account to a key outside the passkey. |
+| **Standard smart account** | Built on [OpenZeppelin](https://github.com/OpenZeppelin/openzeppelin-contracts)'s account contracts: ERC-4337 transactions, ERC-1271 signatures (through ERC-7739) and batched calls (ERC-7821). Other contracts can check its signatures, so it can own, for example, a Lens Account, and an app can pay its gas. |
 | **Set up or recover by email** | Send one email with a Subject line your wallet writes. No guardians to appoint. |
 | **Email can't take over** | An email only starts a key change. It waits 1–90 days (your choice), and your current key can veto it at any time before then. |
 | **Your address stays private** | The chain stores a salted hash of your address. The proof shows the email came from it without revealing it, and each email works once. |
@@ -48,13 +48,12 @@ Details are in [gas and timings](docs/gas.md).
 |---|---|
 | Sign a transaction in a browser | **6.9–8.4 ms**; key generation 54 ms |
 | Prove an email in desktop Chrome | **5.6–5.9 s** on 16 Web Workers; up to 334 MiB |
-| Send a transaction (user operation, transfer) | **255k gas** |
-| Send a transaction through a relayer, who pays | 252–263k gas |
-| Signature check by another contract (ERC-1271) | 107k gas, plus the signature's calldata |
-| Create an account | 193k gas |
-| Request an enrolment or recovery by email | 8.24–8.30M gas |
-| Execute it after the delay | 123k gas (recovery), 141k (enrolment) |
-| Veto | 263k gas |
+| Send a transaction (user operation, transfer) | **272k gas** |
+| Signature check by another contract (ERC-1271) | 130–134k gas, plus the signature's calldata |
+| Create an account | 192k gas |
+| Request an enrolment or recovery by email | 8.25–8.31M gas |
+| Execute it after the delay | 133k gas (recovery), 188k (enrolment) |
+| Veto | 288k gas |
 | Email proof size | 113–115 KB |
 | Signature size | 5,682 bytes |
 
@@ -68,10 +67,37 @@ Details are in [gas and timings](docs/gas.md).
 | Email headers | Subject and signed headers up to 40 SHA-256 blocks (2,295 B of headers with the standard Subject) |
 | DKIM | `rsa-sha256` with relaxed header canonicalization; no `l=` |
 | From address | up to 120 bytes |
+| Passkey | losing it loses its keys, unless you exported the secret, moved to another key, or set up email recovery |
 | Salt | recovery needs the 32-byte salt chosen at creation, so keep it apart from the key |
 | Mobile | not tested |
 
-## How it works
+## How it fits together
+
+| layer | what it does | where |
+|---|---|---|
+| **Mera** | Turns your passkey into a 32-byte secret, in the browser. | `packages/sdk` |
+| **leanSPHINCS** | Turns that secret into the account's key, and signs 32-byte hashes with it. | `crates/mze-sign`, `LeanSphincsVerifier` |
+| **Smart account** | Holds the key's hash and checks signatures: transactions (ERC-4337), checks by other contracts (ERC-1271), key changes from email recovery. | `HashSigAccount` (OpenZeppelin) |
+
+```mermaid
+flowchart LR
+    subgraph browser["Your browser"]
+        passkey["Passkey"] -->|"PRF secret, through Mera"| key["leanSPHINCS key"]
+    end
+    key -->|"signs a transaction"| entry["EntryPoint (ERC-4337)<br/>gas paid by you or an app"]
+    key -->|"signs a message"| app["Another contract<br/>e.g. a Lens Account"]
+    subgraph monad["Monad"]
+        entry --> account["HashSigAccount<br/>OpenZeppelin Account"]
+        app -->|"isValidSignature (ERC-1271)"| account
+        account -->|"verify (ERC-7913)"| verifier["LeanSphincsVerifier"]
+        module["EmailRecoveryModule"] -->|"new key, after the delay"| account
+        module -->|"STARK proof"| dkim["DkimEmail100Verifier"]
+        module -->|"DKIM key"| registry["DkimKeyRegistry"]
+    end
+    email["Email from your address"] -->|"proved, then submitted by anyone"| module
+```
+
+## How email recovery works
 
 1. **Ask.** Your wallet writes a Subject line naming the new key, the account, the chain and an
    expiry, for example `monad-zk-email: set key 0x… for account 0x… on chain 143 nonce 1 …`.
@@ -89,14 +115,15 @@ Design: [design](docs/design.md), [threat model](docs/threat-model.md),
 
 | path | |
 |---|---|
-| [`contracts`](contracts) | `HashSigAccount` (ERC-4337), `HashSigAccountFactory`, `EmailRecoveryModule`, `DkimKeyRegistry`, `DkimEmail100Verifier` (Foundry + Halmos). |
+| [`contracts`](contracts) | `HashSigAccount` (OpenZeppelin `Account`), `LeanSphincsVerifier` (ERC-7913), `HashSigAccountFactory`, `EmailRecoveryModule`, `DkimKeyRegistry`, `DkimEmail100Verifier` (Foundry + Halmos). |
 | [`crates/mze-air`](crates/mze-air) | The email statement as a STARK, its prover (`mze-prove`) and the generated verifier. |
 | [`crates/mze-dkim`](crates/mze-dkim) | `.eml` parsing, DKIM canonicalization and verification, and the prover's witness (`mze-witness`). |
 | [`crates/mze-sign`](crates/mze-sign) | leanSPHINCS keys, including from a passkey's PRF output, and account signatures (`mze-sign`). |
-| [`packages/sdk`](packages/sdk) | TypeScript: the Subject command, `mailto:` link, email commitment and public-input encoding, signed-message encoding, and keys from a passkey through Mera. |
+| [`packages/sdk`](packages/sdk) | TypeScript: the Subject command, `mailto:` link, email commitment and public-input encoding, ERC-7821 calldata, ERC-7739 signing digests, and keys from a passkey through Mera, with export and eject. |
 | [`scripts`](scripts) | Gas benchmark on `anvil --network monad`. |
 
-Built on [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk) for the STARK verifier, and on
+Built on [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk) for the STARK verifier,
+[OpenZeppelin Contracts](https://github.com/OpenZeppelin/openzeppelin-contracts) v5.7 for the account, and on
 [`ethereum/lean-sphincs`](https://github.com/ethereum/lean-sphincs) and
 [`symbolicsoft/leansphincs-rs`](https://github.com/symbolicsoft/leansphincs-rs) for signatures.
 
@@ -104,12 +131,11 @@ Built on [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk) for the STARK 
 
 | | |
 |---|---|
-| **End to end** | Recovery runs with the real DKIM verifier on DKIM-signed test emails and real leanSPHINCS signatures, including a veto, a replayed email, a stale or revoked DKIM key, an expired email and mutated proofs. |
-| **Differential testing** | The circuit's header parser and `mze-dkim` run on a seeded corpus of signed emails; they must accept the same emails with the same public inputs. `mze-sign`'s signatures match upstream's Python signer byte for byte. |
-| **Mutation testing** | The account rejects a bit flip in every byte of every signature section. The verifier rejects a mutation in every proof section, every changed or non-canonical public input, truncated or extended proofs, and proofs of other statements. |
-| **Formal verification** | Halmos proves that the on-chain encoders of the DKIM modulus and hashes match a reference, for every input. |
-| **Invariant fuzzing** | An account with email recovery on can always be recovered by a fresh email once the registry serves an unrevoked key. |
-| **Reproducible** | CI regenerates the verifier and proof fixtures with `mze-prove` and checks them byte for byte. |
+| **End to end** | Recovery with real proofs, real signatures and DKIM-signed test emails, plus a veto, a replay, stale and revoked keys, and expiry. |
+| **Differential** | Circuit against `mze-dkim` on a seeded email corpus; `mze-sign` against upstream's Python signer, byte for byte. |
+| **Mutation** | Every byte of every signature section, every proof section, every public input, and wrong lengths are rejected. |
+| **Formal and fuzzing** | Halmos proofs of the on-chain encoders; an invariant that a fresh email can always recover the account. |
+| **Reproducible** | CI regenerates the verifier and fixtures and checks them byte for byte. |
 
 ## Quick start
 

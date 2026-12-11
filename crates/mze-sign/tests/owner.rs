@@ -1,22 +1,31 @@
-//! Real leanSPHINCS signatures for the account's ERC-1271 and relayed-call paths, from keys derived
-//! from a passkey PRF output, for `contracts/test/OwnerSignatures.t.sol` and the SDK's tests.
+//! Real leanSPHINCS signatures from keys derived from a passkey PRF output: ERC-1271 (ERC-7739)
+//! signatures for another contract and ERC-7821 user operations that rotate the key, for
+//! `contracts/test/OwnerSignatures.t.sol` and the SDK's tests.
 //!
 //! `UPDATE_FIXTURES=1 cargo test -p mze-sign` rewrites `contracts/test/fixtures/owner-signatures.json`.
 
 use std::path::PathBuf;
 
 use mze_sign::{
-    Call, Profile, SigningKey, Tag, encode_calls, execute_m0, keccak256, prf_salt, seed_from_prf,
-    sign, signed_hash_m0,
+    Call, Domain, Profile, SigningKey, encode_execute, keccak256, personal_sign_digest, prf_salt,
+    seed_from_prf, sign_personal, sign_typed_data, sign_user_op, typed_data_hash,
+    typed_data_sign_digest,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// Where `OwnerSignatures.t.sol` places the account, and the chain it runs on.
+/// Where `OwnerSignatures.t.sol` places the account, its EntryPoint and the app that asks the
+/// account to sign, and the chain it runs on.
 const ACCOUNT: [u8; 20] = hex_literal("a11ce000000000000000000000000000000000c1");
+const ENTRY_POINT: [u8; 20] = hex_literal("43370000000000000000000000000000000000c1");
+const APP: [u8; 20] = hex_literal("ca55000000000000000000000000000000000ca5");
+const GRANTEE: [u8; 20] = hex_literal("00000000000000000000000000000000000000ee");
 const RECIPIENT: [u8; 20] = hex_literal("0000000000000000000000000000000000000b0b");
 const CHAIN_ID: u64 = 143;
-const DEADLINE: u64 = 1_900_000_000;
+
+/// A grant-like struct an app might ask the account to sign.
+const GRANT_TYPE: &str = "Grant(address grantee,bytes32 scope,uint64 expiry)";
+const EXPIRY: u64 = 1_900_000_000;
 
 const fn hex_literal(s: &str) -> [u8; 20] {
     let b = s.as_bytes();
@@ -40,10 +49,36 @@ fn hx(b: &[u8]) -> String {
     format!("0x{}", hex::encode(b))
 }
 
-fn nonce(n: u64) -> [u8; 32] {
+fn word(n: u64) -> [u8; 32] {
     let mut w = [0; 32];
     w[24..].copy_from_slice(&n.to_be_bytes());
     w
+}
+
+fn word_addr(a: &[u8; 20]) -> [u8; 32] {
+    let mut w = [0; 32];
+    w[12..].copy_from_slice(a);
+    w
+}
+
+/// `MockEntryPoint.getUserOpHash` for an operation with only `sender`, `nonce` and `callData` set.
+fn user_op_hash(nonce: u64, call_data: &[u8]) -> [u8; 32] {
+    let empty = keccak256(&[]);
+    keccak256(
+        &[
+            word_addr(&ACCOUNT),
+            word(nonce),
+            empty,
+            keccak256(call_data),
+            [0; 32],
+            [0; 32],
+            [0; 32],
+            empty,
+            word_addr(&ENTRY_POINT),
+            word(CHAIN_ID),
+        ]
+        .concat(),
+    )
 }
 
 fn key_info(prf: &[u8; 32], index: u32) -> (SigningKey, Value) {
@@ -59,23 +94,15 @@ fn key_info(prf: &[u8; 32], index: u32) -> (SigningKey, Value) {
     (key, info)
 }
 
-fn calls_json(calls: &[Call]) -> Value {
-    calls
-        .iter()
-        .map(|c| json!({ "target": hx(&c.target), "value": hx(&c.value), "data": hx(&c.data) }))
-        .collect()
-}
-
-fn batch(key: &SigningKey, name: &str, calls: &[Call], n: u64) -> Value {
-    let m0 = execute_m0(CHAIN_ID, &ACCOUNT, calls, &nonce(n), DEADLINE);
+fn user_op(key: &SigningKey, name: &str, nonce: u64, calls: &[Call]) -> Value {
+    let call_data = encode_execute(calls);
+    let h = user_op_hash(nonce, &call_data);
     json!({
         "name": name,
-        "calls": calls_json(calls),
-        "callsHash": hx(&keccak256(&encode_calls(calls))),
-        "nonce": n,
-        "deadline": DEADLINE,
-        "m0": hx(&m0),
-        "signature": hx(&sign(key, &m0, Tag::Execute).expect("sign")),
+        "nonce": nonce,
+        "callData": hx(&call_data),
+        "userOpHash": hx(&h),
+        "signature": hx(&sign_user_op(key, &h).expect("sign")),
     })
 }
 
@@ -97,10 +124,36 @@ fn owner_signatures() {
     let (key0, info0) = key_info(&prf, 0);
     let (key1, info1) = key_info(&prf, 1);
     let signer_key1 = keccak256(&key1.verifying_key().to_bytes());
+    let account = Domain::account(CHAIN_ID, &ACCOUNT);
 
-    // Any hash a contract asks the account about, for example an EIP-712 grant digest.
-    let hash = keccak256(b"an EIP-712 digest, for example a grant");
-    let hash_m0 = signed_hash_m0(CHAIN_ID, &ACCOUNT, &hash);
+    // ERC-7739 typed data: the app's EIP-712 digest of a Grant, signed by the account.
+    let app = Domain {
+        name: "CommunityPassport".into(),
+        version: "1".into(),
+        chain_id: CHAIN_ID,
+        verifying_contract: APP,
+    };
+    let scope = keccak256(b"example scope");
+    let contents_hash = keccak256(
+        &[
+            keccak256(GRANT_TYPE.as_bytes()),
+            word_addr(&GRANTEE),
+            scope,
+            word(EXPIRY),
+        ]
+        .concat(),
+    );
+    let grant_hash = typed_data_hash(&app.separator(), &contents_hash);
+
+    // ERC-7739 personal sign: an EIP-191 message hash.
+    let text = b"Sign in to Community Passport";
+    let personal_hash = keccak256(
+        &[
+            format!("\x19Ethereum Signed Message:\n{}", text.len()).as_bytes(),
+            text,
+        ]
+        .concat(),
+    );
 
     let mut one_wei = [0; 32];
     one_wei[31] = 1;
@@ -120,22 +173,36 @@ fn owner_signatures() {
     let fixture = json!({
         "signer": "symbolicsoft/leansphincs-rs (crates/mze-sign), standard profile; test-only PRF output",
         "account": hx(&ACCOUNT),
+        "entryPoint": hx(&ENTRY_POINT),
         "recipient": hx(&RECIPIENT),
         "chainId": CHAIN_ID,
+        "accountSeparator": hx(&account.separator()),
         "prfSalt": hx(&prf_salt()),
         "prfOutput": hx(&prf),
         "key0": info0,
         "key1": info1,
-        "signedHash": {
-            "hash": hx(&hash),
-            "m0": hx(&hash_m0),
-            "signature": hx(&sign(&key0, &hash_m0, Tag::SignedHash).expect("sign")),
-            "userOpSignature": hx(&sign(&key0, &hash_m0, Tag::UserOp).expect("sign")),
+        "typedData": {
+            "app": hx(&APP),
+            "appSeparator": hx(&app.separator()),
+            "contentsType": GRANT_TYPE,
+            "grantee": hx(&GRANTEE),
+            "scope": hx(&scope),
+            "expiry": EXPIRY,
+            "contentsHash": hx(&contents_hash),
+            "hash": hx(&grant_hash),
+            "digest": hx(&typed_data_sign_digest(&account, &app.separator(), &contents_hash, GRANT_TYPE)),
+            "signature": hx(&sign_typed_data(&key0, &account, &app.separator(), &contents_hash, GRANT_TYPE).expect("sign")),
         },
-        "batches": [
-            batch(&key0, "transferAndRotateByKey0", &[transfer.clone(), rotate], 7),
-            batch(&key1, "transferByKey1", std::slice::from_ref(&transfer), 3),
-            batch(&key0, "transferByRetiredKey0", &[transfer], 4),
+        "personalSign": {
+            "message": String::from_utf8(text.to_vec()).expect("utf-8"),
+            "hash": hx(&personal_hash),
+            "digest": hx(&personal_sign_digest(&account, &personal_hash)),
+            "signature": hx(&sign_personal(&key0, &account, &personal_hash).expect("sign")),
+        },
+        "ops": [
+            user_op(&key0, "transferAndRotateByKey0", 0, &[transfer.clone(), rotate]),
+            user_op(&key1, "transferByKey1", 1, std::slice::from_ref(&transfer)),
+            user_op(&key0, "transferByRetiredKey0", 1, &[transfer]),
         ],
     });
     let text = serde_json::to_string_pretty(&fixture).expect("json") + "\n";

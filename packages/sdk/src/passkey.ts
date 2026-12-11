@@ -11,8 +11,18 @@
  *
  * The seed goes to a leanSPHINCS signer (for example `leansphincs-rs` built for WebAssembly), whose
  * public key gives `signerKey`. Hold the seed only while signing.
+ *
+ * Losing the passkey loses these keys. Two ways out of Mera, both while the passkey still works:
+ *
+ *   export  `exportPasskeySecret` returns the PRF output itself. Kept offline, it gives every key's
+ *           seed (`seedFromPrf`, or `mze-sign seed-from-prf`) without the passkey. Anyone holding it
+ *           controls the account.
+ *   eject   a user operation with `setSignerCall(account, signerKey(publicKey))` for a key not from
+ *           the passkey (`./owner.ts`); after it, the passkey's keys no longer sign for the account.
  */
 import { createPasskeyWithPrfOutput, getPasskeyPrfOutput, type PasskeyCredentialMetadata } from "@category-labs/mera";
+
+import type { Hex } from "./types.ts";
 
 export const PRF_SALT_LABEL = "monad-zk-email.leansphincs.prf.v1";
 const SEED_PREFIX = Uint8Array.of(0x4d, 0x5a, 0x45, 0x53, 0, 0, 0, 1); // "MZES" || 00000001
@@ -66,6 +76,21 @@ export async function getPasskeyKeySeed({
   const { credentialId, prfOutput } = await getPasskeyPrfOutput({ ...options, prfSalt: await prfSalt() });
   try {
     return { credentialId, seed: await seedFromPrf(prfOutput, index) };
+  } finally {
+    prfOutput.fill(0);
+  }
+}
+
+/**
+ * Asks a passkey for its PRF output for `prfSalt()`, the secret all its keys come from, for the user
+ * to keep offline. Show it only on the user's request.
+ */
+export async function exportPasskeySecret(
+  options: Omit<GetOptions, "index">,
+): Promise<{ credentialId: string; secret: Hex }> {
+  const { credentialId, prfOutput } = await getPasskeyPrfOutput({ ...options, prfSalt: await prfSalt() });
+  try {
+    return { credentialId, secret: `0x${Array.from(prfOutput, (x) => x.toString(16).padStart(2, "0")).join("")}` };
   } finally {
     prfOutput.fill(0);
   }

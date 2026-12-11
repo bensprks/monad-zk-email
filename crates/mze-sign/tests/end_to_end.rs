@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use mze_sign::{Profile, SigningKey, sign_user_op};
+use mze_sign::{Call, Profile, SigningKey, encode_execute, sign_user_op};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tiny_keccak::{Hasher, Keccak};
@@ -38,16 +38,18 @@ fn word_u64(x: u64) -> [u8; 32] {
     w
 }
 
-/// `abi.encodeCall(HashSigAccount.execute, (target, value, data))`.
+/// One call through ERC-7821 `execute`.
 fn execute_call(target: &str, value: u64, data: &[u8]) -> Vec<u8> {
-    let mut out = keccak(b"execute(address,uint256,bytes)")[..4].to_vec();
-    out.extend(word_addr(target));
-    out.extend(word_u64(value));
-    out.extend(word_u64(0x60));
-    out.extend(word_u64(data.len() as u64));
-    out.extend_from_slice(data);
-    out.resize(out.len() + (32 - data.len() % 32) % 32, 0);
-    out
+    let mut v = [0; 32];
+    v[24..].copy_from_slice(&value.to_be_bytes());
+    encode_execute(&[Call {
+        target: hex::decode(target)
+            .expect("address")
+            .try_into()
+            .expect("20 bytes"),
+        value: v,
+        data: data.to_vec(),
+    }])
 }
 
 /// `MockEntryPoint.getUserOpHash` for an operation with only `sender`, `nonce` and `callData` set.

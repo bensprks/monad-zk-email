@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use mze_sign::{ACCOUNT_SIGNATURE_LEN, Profile, SigningKey, sign_user_op, user_op_message};
+use mze_sign::{ACCOUNT_SIGNATURE_LEN, Profile, SigningKey, message, sign_user_op};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -52,7 +52,7 @@ fn reproduces_upstream_python_vectors() {
 #[test]
 fn user_op_framing() {
     let h = [0xab; 32];
-    let m = user_op_message(&h);
+    let m = message(&h);
     assert_eq!(m[..32], h);
     assert_eq!(m[32..], [0; 4]);
     let key = SigningKey::from_seed(&[9; 32], Profile::Standard);
