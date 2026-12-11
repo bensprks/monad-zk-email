@@ -143,7 +143,6 @@ contract EmailRecoveryModule is IRecoveryModule {
         c.epoch = epoch;
         uint64 nonce = ++c.nonce;
         delete _pending[msg.sender];
-        // forge-lint: disable-next-line(reentrancy-events)
         emit Configured(msg.sender, emailCommitment, delay, nonce, epoch);
     }
 
@@ -177,15 +176,25 @@ contract EmailRecoveryModule is IRecoveryModule {
     // ---------------------------------------------------------------- permissionless
 
     /// @notice Starts a key change from an email proof. Anyone may submit; the proof binds every field.
-    ///         Replaces a pending change only if that change can no longer execute.
+    ///         Replaces a pending change only if that change can no longer execute, emitting
+    ///         `KeyChangeDropped` for it.
     function request(Request calldata r, bytes calldata proof) external {
         Config storage c = _configs[r.account];
         bytes32 commitment = c.emailCommitment;
         if (commitment == bytes32(0)) revert NotConfigured();
-        if (IRecoverableAccount(r.account).recoveryModule() != address(this)) revert ModuleNotEnabled();
-        if (IRecoverableAccount(r.account).moduleEpoch() != c.epoch) revert NotConfigured();
+        IRecoverableAccount account = IRecoverableAccount(r.account);
+        if (account.recoveryModule() != address(this)) revert ModuleNotEnabled();
+        if (account.moduleEpoch() != c.epoch) revert NotConfigured();
+        bytes32 droppedKey;
+        DropReason dropReason;
         Pending storage existing = _pending[r.account];
-        if (existing.executeAfter != 0 && _live(r.account, existing)) revert RequestPending();
+        if (existing.executeAfter != 0) {
+            Pending memory old = existing;
+            bool dropped;
+            (dropped, dropReason) = _dropReason(r.account, old);
+            if (!dropped) revert RequestPending();
+            droppedKey = old.newKey;
+        }
         if (r.newKey == bytes32(0)) revert ZeroKey();
         if (block.timestamp > r.expiry) revert Expired();
         if (nullifierUsed[r.nullifier]) revert NullifierUsed();
@@ -193,41 +202,36 @@ contract EmailRecoveryModule is IRecoveryModule {
         bytes32 slotId = DkimNames.slotId(r.domain, r.selector);
         (bytes32 keyHash, address pointer, uint64 stableUntil) = registry.resolveStable(r.account, slotId);
 
+        bool enrol = account.signerKey() == bytes32(0);
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint40 executeAfter = uint40(block.timestamp + (enrol ? ENROL_DELAY : c.delay));
+        if (stableUntil <= executeAfter) revert KeyRotationPending();
+
         uint64 nonce = c.nonce;
         _verify(r, commitment, nonce, pointer, proof);
 
         nullifierUsed[r.nullifier] = true;
         c.nonce = nonce + 1;
-        bool enrol = IRecoverableAccount(r.account).signerKey() == bytes32(0);
-        // forge-lint: disable-next-line(unsafe-typecast)
-        uint40 executeAfter = uint40(block.timestamp + (enrol ? ENROL_DELAY : c.delay));
-        if (stableUntil <= executeAfter) revert KeyRotationPending();
         uint40 expiresAt = executeAfter + EXECUTION_WINDOW;
         _pending[r.account] = Pending(r.newKey, slotId, pointer, executeAfter, expiresAt);
         // Every external call above is a STATICCALL (view functions), so nothing can re-enter.
         // forge-lint: disable-start(reentrancy-events)
+        if (droppedKey != bytes32(0)) emit KeyChangeDropped(r.account, droppedKey, dropReason);
         emit KeyChangeRequested(r.account, r.newKey, slotId, keyHash, executeAfter, enrol);
         // forge-lint: disable-end(reentrancy-events)
     }
 
     /// @notice Applies a pending key change after its timelock. If it can no longer apply (the DKIM key
-    ///         it was proved under is no longer the one the account accepts, or its execution window
-    ///         passed), drops it instead, so a new email can be used.
+    ///         it was proved under is no longer the one the account accepts, the account changed its
+    ///         module, or its execution window passed), drops it instead, so a new email can be used.
     function execute(address account) external {
         Pending memory p = _pending[account];
         if (p.executeAfter == 0) revert NoPendingRequest();
         if (block.timestamp < p.executeAfter) revert TimelockActive();
         delete _pending[account];
-        if (block.timestamp > p.expiresAt) {
-            emit KeyChangeDropped(account, p.newKey, DropReason.Expired);
-            return;
-        }
-        if (!_moduleCurrent(account)) {
-            emit KeyChangeDropped(account, p.newKey, DropReason.ModuleChanged);
-            return;
-        }
-        if (!_keyAccepted(account, p.slotId, p.keyPointer)) {
-            emit KeyChangeDropped(account, p.newKey, DropReason.DkimKeyChanged);
+        (bool dropped, DropReason reason) = _dropReason(account, p);
+        if (dropped) {
+            emit KeyChangeDropped(account, p.newKey, reason);
             return;
         }
         emit KeyChangeExecuted(account, p.newKey);
@@ -308,11 +312,17 @@ contract EmailRecoveryModule is IRecoveryModule {
         });
     }
 
-    /// @dev Whether a pending change could still execute: inside its window and under the DKIM key the
-    ///      account accepts now. Before the timelock ends only the key matters.
-    function _live(address account, Pending storage p) internal view returns (bool) {
-        if (block.timestamp > p.expiresAt) return false;
-        return _keyAccepted(account, p.slotId, p.keyPointer);
+    /// @dev Whether a pending change can no longer execute, and why: outside its execution window,
+    ///      the account changed its module or epoch, or the DKIM key it was proved under is no longer
+    ///      the one the account accepts.
+    function _dropReason(address account, Pending memory p)
+        internal
+        view
+        returns (bool dropped, DropReason reason)
+    {
+        if (block.timestamp > p.expiresAt) return (true, DropReason.Expired);
+        if (!_moduleCurrent(account)) return (true, DropReason.ModuleChanged);
+        if (!_keyAccepted(account, p.slotId, p.keyPointer)) return (true, DropReason.DkimKeyChanged);
     }
 
     /// @dev Whether `account` still has this module enabled in the epoch it configured.

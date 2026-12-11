@@ -216,7 +216,7 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
         if (msg.sender != entryPoint && msg.sender != address(this)) revert NotEntryPointOrSelf();
     }
 
-    function _call(address target, uint256 value, bytes memory data) internal {
+    function _call(address target, uint256 value, bytes calldata data) internal {
         (bool ok, bytes memory ret) = target.call{value: value}(data);
         if (!ok) {
             assembly ("memory-safe") {
