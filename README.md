@@ -36,12 +36,12 @@ Details are in [gas and timings](docs/gas.md).
 | | |
 |---|---|
 | Account signature | leanSPHINCS: 143-bit security |
-| Email proof soundness | **100 bits, proven** (`100.37` RBR / `48.89` concrete CMS19 QROM) |
+| Email proof soundness | **100 bits, proven** · 48.9 bits QROM |
 | Proof and transcript hash | Keccak-256 |
 | Email commitment and nullifier | SHA-256, salted |
 | Elliptic curves, pairings, trusted setup | **None** in the account or its proofs |
 | DKIM signatures | RSA-2048, **not post-quantum**, which is why email can only start a change the key can veto |
-| Zero-knowledge | `monad-pq-zk` `v0.3.0` hiding PCS with **248-bit (32 B) leaf salts** (`> 2^112` QROM salt HVZK bound; unreviewed) |
+| Zero-knowledge | `monad-pq-zk` hiding PCS, 248-bit leaf salts, unreviewed |
 
 **Using the account**
 
@@ -49,13 +49,13 @@ Details are in [gas and timings](docs/gas.md).
 |---|---|
 | Sign a transaction in a browser | **6.9–8.4 ms**; key generation 54 ms |
 | Prove an email in desktop Chrome | **5.6–5.9 s** on 16 Web Workers; up to 334 MiB |
-| Send a transaction (user operation, transfer) | **258k gas** |
-| Signature check by another contract (ERC-1271) | 109–113k gas, plus the signature's calldata |
+| Send a transaction | **258k gas** |
+| Signature check by another contract | 109–113k gas, plus signature calldata |
 | Create an account | 193k gas |
-| Request an enrolment or recovery by email | 8.34–8.37M gas |
-| Execute it after the delay | 123k gas (recovery), 141k (enrolment) |
+| Request an enrolment or recovery by email | **8.34–8.37M gas** |
+| Execute it after the delay | 123k gas recovery, 141k enrolment |
 | Veto | 267k gas |
-| Email proof size | 116–118 KB |
+| Email proof size | **116–118 KB** |
 | Signature size | 5,704 bytes |
 
 **Limits**
