@@ -125,6 +125,14 @@ on an Apple M3 Max (median of 3, peak RSS over all runs; timed on `dkim-pin-c3f6
 | 126-bit (was 128) `lb7 q30` | 153.2 KB | 10,104,001 | 2.59 s | 21.0 s | 0.34 GiB |
 | 127-bit (was 128) `lb6 q38` | 179.4 KB | 11,363,213 | 0.94 s | 6.5 s | 0.34 GiB |
 
+- **Default profile.** `lb7 q22` stays the default: it is the cheapest to
+  verify. It misses the 10 s desktop-browser target (13.87 s with 4 Web
+  Workers, below), so it suits server-side proving. The browser-viable
+  profile is `lb6 q26` (9,241,379 gas, 9.11–9.51 s over 5 seeds). To use it,
+  generate its verifier with `mze-prove --log-blowup 6 --queries 26
+  --query-pow 23` (other flags as for production, see
+  `crates/mze-air/README.md`), deploy that verifier, and prove with the same
+  flags: each verifier accepts only its own profile's proofs.
 - **Runtime** 87,427 bytes for every profile, under Monad's 128 KiB limit.
   Deploying the production verifier costs 19.1M charged gas, once.
 - **Former 128-bit rows.** Their STARK terms reach 128 bits, but the

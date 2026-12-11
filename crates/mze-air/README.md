@@ -40,12 +40,16 @@ cargo run --release -p mze-air --bin mze-prove -- --log-blowup 7 --queries 22 --
   --log-final-poly 3 --query-pow 24 --ood-pow 0 --batch-pow 0 --commit-pow 0 --proofs 2 --seed 42 \
   --contract-name DkimEmail100Verifier --out-dir /tmp/dkim \
   --sol-out contracts/src/verifier/DkimEmail100Verifier.sol
+# Browser-viable verifier (100 proven bits, lb6 q26): same flags with --log-blowup 6 --queries 26
+# --query-pow 23, and its own contract name and output file.
 # Test verifier and the proof fixture the Foundry tests use (2 queries, 8 proven bits).
 cargo run --release -p mze-air --bin mze-prove -- --log-blowup 1 --queries 2 --max-log-arity 3 \
   --log-final-poly 2 --query-pow 8 --ood-pow 8 --batch-pow 8 --commit-pow 8 --proofs 2 --seed 7 \
   --contract-name DkimEmailTestVerifier --hook-import ../../src/verifier/DkimChallengeValues.sol \
   --out-dir contracts/test/fixtures/dkim --sol-out contracts/test/verifier/DkimEmailTestVerifier.sol
 ```
+
+**Profile choice.** The production profile (`lb7 q22`) is the default because it is the cheapest to verify (8.62M gas). It misses the 10 s desktop-browser target: 13.87 s with 4 Web Workers (Measurements). For proving in a browser, use `lb6 q26` (9.24M gas, 9.11–9.51 s over seeds 1–5). The FRI parameters are compiled into the verifier, so the prover and the deployed verifier must use the same profile: generate and deploy that profile's verifier, and prove with the same flags.
 
 The unit tests in `src/tests.rs` check the AIR against `mze-dkim` (`mze_dkim_witnesses_match`) and against three more emails in [`fixtures/`](fixtures/README.md). They also run structured mutations: the parser, the SHA-256 and RSA chips, booleanity, preimages, and public inputs.
 

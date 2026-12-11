@@ -80,7 +80,10 @@ Details: [design](docs/design.md) · [threat model](docs/threat-model.md) ·
 
 Measured on `anvil --network monad`. The DKIM proof verifier
 (`DkimEmail100Verifier`, 100-bit, 118.1 KB proof) measures 8.62M charged gas
-on its own. The module's tests and its `request` row use a mock verifier, so
+on its own. That is the gas-cheapest profile; it misses the 10 s
+desktop-browser proving target (13.87 s), and `lb6 q26` (9.24M gas,
+9.11–9.51 s) is the browser-viable one ([docs/gas.md](docs/gas.md)).
+The module's tests and its `request` row use a mock verifier, so
 the `request` total, which adds the two, is a projection.
 A leanSPHINCS-signed transaction is charged its EIP-7623 calldata floor on
 this node, which exceeds its execution plus standard calldata cost. Full
