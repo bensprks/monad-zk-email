@@ -8,8 +8,8 @@ The AIR runs on `monad-pq-zk`'s prover (Plonky3 uni-STARK, KoalaBear, Keccak-256
 |---|---|
 | Statement | Strict DKIM header parse, SHA-256 of the headers, of the Subject value, of the commitment preimage and of the nullifier preimage, RSA-2048 PKCS#1 v1.5 (`e = 65537`) |
 | Circuit | `DkimAir`, 197 columns + 8 extension aux columns × 2^14 rows, 470 constraints of degree ≤ 4, 8 quotient chunks (`src/`) |
-| Verifier | `DkimEmail100Verifier`, 94,672 B runtime, 100-bit proven soundness; constraints run as a `ConstraintProgram` |
-| Measured on local Monad | 115.3 KB proofs, 8.05M charged gas |
+| Verifier | `DkimEmail100Verifier`, 94,675 B runtime, 100-bit proven soundness (`100.37` RBR / `48.89` concrete CMS19 QROM), 248-bit leaf salts (`112.13`-bit QROM salt HVZK floor); constraints run as a `ConstraintProgram` |
+| Measured on local Monad | 117.8 KB proofs (3-proof max; 116–118 KB e2e), 8.10M charged gas (`verify`), 8.34–8.37M (`request`) |
 
 ## Verify
 
@@ -49,7 +49,7 @@ cargo run --release -p mze-air --bin mze-prove -- --log-blowup 1 --queries 2 --m
   --out-dir contracts/test/fixtures/dkim --sol-out contracts/test/verifier/DkimEmailTestVerifier.sol
 ```
 
-**Profile choice.** The production profile (`lb7 q22`) is the default: it is the cheapest to verify (8.05M gas) and now clears the 10 s desktop-browser target (8.26 s with 4 Web Workers, 5.82 s with 16; Measurements). For faster browser proving, `lb6 q26` takes 4.36 s / 3.04 s at 8.62M gas. The FRI parameters are compiled into the verifier, so the prover and the deployed verifier must use the same profile: generate and deploy that profile's verifier, and prove with the same flags.
+**Profile choice.** The production profile (`lb7 q22`) is the default: it is the cheapest to verify (8.10M gas on `monad-pq-zk` `v0.3.0`) and clears the 10 s desktop-browser target (8.26 s with 4 Web Workers, 5.82 s with 16; measured on `v0.2.0`). For faster browser proving, `lb6 q26` takes 4.36 s / 3.04 s at 8.62M gas (`v0.2.0`). The FRI parameters are compiled into the verifier, so the prover and the deployed verifier must use the same profile: generate and deploy that profile's verifier, and prove with the same flags.
 
 The unit tests in `src/tests.rs` check the AIR against `mze-dkim` (`mze_dkim_witnesses_match`) and against three more emails in [`fixtures/`](fixtures/README.md). They also run structured mutations: the parser, the SHA-256 and RSA chips, booleanity, preimages, and public inputs.
 
@@ -70,17 +70,17 @@ Blocks of 256 rows run `S+ H+ KS KQ^16 KM C^3 N^2 P+` (Subject SHA-256, header S
 
 ## Measurements
 
-Gas, sizes, and native and browser times are all measured on `monad-pq-zk` `v0.2.0` (see the root `Cargo.toml`). Gas and proof size are the largest over 3 independent proofs, on `anvil --network monad` with gas limit = estimate, the verifier compiled with this repository's `contracts/foundry.toml` (solc 0.8.39, via IR, 10,000 optimizer runs); `scripts/gas_bench.py` measures the production row. Native times are whole `mze-prove --proofs 1` runs (trace, proof, Rust verification, verifier and fixture export) on an Apple M3 Max, built with `--features parallel` and run with `RAYON_NUM_THREADS=16` (median of 3) or `1` (single run). Peak RSS is the largest over the runs. Grinding is the cheapest split that reaches the target with `p3-security`'s proven (Johnson) bound for that query count.
+The production `lb7 q22` row (gas, proof size, and native times) is measured on `monad-pq-zk` `v0.3.0` (`SALT_ELEMS = 8`, 248-bit leaf salts; see the root `Cargo.toml`); alternate non-production profiles and browser timings were measured on `v0.2.0`. Gas and proof size are the largest over 3 independent proofs, on `anvil --network monad` with gas limit = estimate, the verifier compiled with this repository's `contracts/foundry.toml` (solc 0.8.39, via IR, 10,000 optimizer runs); `scripts/gas_bench.py` measures the production row. Native times are whole `mze-prove --proofs 1` runs (trace, proof, Rust verification, verifier and fixture export) on an Apple M3 Max, built with `--features parallel` and run with `RAYON_NUM_THREADS=16` (median of 3) or `1` (single run). Peak RSS is the largest over the runs. Grinding is the cheapest split that reaches the target with `p3-security`'s proven (Johnson) bound for that query count.
 
 | Profile | FRI (log blowup, queries; grinding batch/commit/OOD/query) | Proof | Charged gas | 16 threads | 1 thread | Peak RSS |
 |---|---|---:|---:|---:|---:|---:|
-| 100-bit, gas-cheapest (production) | 7, 22; 0/0/0/24 | 115.3 KB | 8.05M | 1.51 s | 9.27 s | 0.31 GiB |
-| 100-bit | 6, 26; 0/0/0/23 | 126.2 KB | 8.62M | 0.92 s | 4.88 s | 0.31 GiB |
-| 100-bit, fastest | 3, 52; 0/0/0/23 | 194.7 KB | 12.28M | 0.36 s | 1.74 s | 0.25 GiB |
-| 126-bit (was 128), gas-cheapest | 7, 30; 25/18/0/25 | 149.1 KB | 9.49M | 1.69 s | 11.19 s | 0.31 GiB |
-| 127-bit (was 128) | 6, 38; 19/13/0/20 | 175.9 KB | 10.75M | 0.85 s | 4.80 s | 0.32 GiB |
+| 100-bit, gas-cheapest (production, `v0.3.0`) | 7, 22; 0/0/0/24 | 117.8 KB | 8.10M | 1.72 s | 11.12 s | 0.32 GiB |
+| 100-bit (`v0.2.0`) | 6, 26; 0/0/0/23 | 126.2 KB | 8.62M | 0.92 s | 4.88 s | 0.31 GiB |
+| 100-bit, fastest (`v0.2.0`) | 3, 52; 0/0/0/23 | 194.7 KB | 12.28M | 0.36 s | 1.74 s | 0.25 GiB |
+| 126-bit (was 128), gas-cheapest (`v0.2.0`) | 7, 30; 25/18/0/25 | 149.1 KB | 9.49M | 1.69 s | 11.19 s | 0.31 GiB |
+| 127-bit (was 128) (`v0.2.0`) | 6, 38; 19/13/0/20 | 175.9 KB | 10.75M | 0.85 s | 4.80 s | 0.32 GiB |
 
-Arity 8 and a final polynomial of 8 throughout; the runtime is 94,672 B for every profile. Single-thread times vary mostly with query-pow grinding, whose length depends on the transcript. The challenge phase gives 133.30 bits per main trace, about 126 after the list-decoding charge (above). The two former 128-bit profiles reach 128 on the STARK terms, but the charged challenge phase limits them to 126 and 127 proven bits; they are kept, marked, until a selector-aware degree bound or a new parameter search restores 128.
+Arity 8 and a final polynomial of 8 throughout; the runtime is 94,675 B on `v0.3.0` (was 94,672 B on `v0.2.0`). Single-thread times vary mostly with query-pow grinding, whose length depends on the transcript. The challenge phase gives 133.30 bits per main trace, about 126–127 after the list-decoding charge (above). The two former 128-bit profiles reach 128 on the STARK terms, but the charged challenge phase limits them to `126.28` RBR (`61.85` QROM, 126 proven classical) and `127.84` RBR (`62.63` QROM, 127 proven classical); they are kept, marked, until a selector-aware degree bound or a new parameter search restores 128.
 
 **Browser.** This AIR on fixture 0, headless Chrome 159 on the same M3 Max, wasm32 with SIMD, `monad-pq-zk`'s streaming prover, seed 1, medians of 3, proofs byte-identical to the native prover's:
 - **4 Web Workers:** 8.26 s and 310 MiB for `lb7 q22` (7.52–8.48 s over seeds 1–5; 7.46 s without query grinding); 4.36 s and 227 MiB for `lb6 q26` (4.13–4.80 s over seeds 1–5; 4.11 s without query grinding).

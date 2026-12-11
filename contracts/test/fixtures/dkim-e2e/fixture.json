@@ -2,57 +2,57 @@
   "air": "DkimAir",
   "challenges": {
     "alpha": [
-      1252227136,
-      636162595,
-      1439015193,
-      1100256006,
-      186037527
+      649899374,
+      70536117,
+      2014537560,
+      522285018,
+      488552155
     ],
     "aux": [
       [
-        33280704,
-        1141128058,
-        588911379,
-        501564845,
-        2023369126
+        316493747,
+        1645562675,
+        492334213,
+        1853581849,
+        1887894681
       ],
       [
-        1982941883,
-        1262038244,
-        139071293,
-        900134682,
-        1591969910
+        2016702608,
+        325143241,
+        883242654,
+        982561847,
+        1241642
       ]
     ],
     "challenge_values": [
       [
-        1679899611,
-        16565157,
-        1510065440,
-        1415110481,
-        1138838173
+        53920305,
+        1737600550,
+        940628448,
+        2103201138,
+        1382584636
       ],
       [
-        432420685,
-        1468039796,
-        305737641,
-        1383395954,
-        470652211
+        1193758069,
+        2100289691,
+        1590648899,
+        1705806213,
+        490919360
       ],
       [
-        1111037754,
-        1666120377,
-        590873624,
-        904062451,
-        649481094
+        1437646953,
+        1384539221,
+        1259268442,
+        1601405151,
+        336314530
       ]
     ],
     "zeta": [
-      298308929,
-      497504400,
-      1830213211,
-      580070085,
-      510940035
+      890392528,
+      716281012,
+      1401246347,
+      1939036010,
+      550806349
     ]
   },
   "command": "mze-prove --log-blowup 7 --queries 22 --max-log-arity 3 --log-final-poly 3 --query-pow 24 --ood-pow 0 --batch-pow 0 --commit-pow 0 --proofs 2 --seed 42 --contract-name DkimEmail100Verifier --eml crates/mze-dkim/tests/fixtures/dkim-e2e-veto.eml --eml crates/mze-dkim/tests/fixtures/dkim-e2e-recover.eml",
@@ -88,19 +88,19 @@
     "trace_width": 197
   },
   "contract": "DkimEmail100Verifier",
-  "field_layout_count": 13151,
+  "field_layout_count": 13613,
   "pcs": {
     "commitments": [
-      "0x941dbd8f3e734db525cb3609007a0b55cd35dd9ca198f2b4bd78e98afd475a3d",
-      "0x36e3013e0154854bfad44aaf76713af8f2db94d43c1c43cdbdffe3cac344af88",
-      "0xfeb67af87ec83bee2350217c24b6081172b1556f981d8da0d33857ae7c740d18"
+      "0x57a85dec8817ea337a6366ec7d92508dc80948f503a64944863c3166817bf518",
+      "0x98b73d60b91ec2720b01e3c04cda5f734a2f82d2d883cd9ead095bf00aca2b21",
+      "0xd99a82dea224ee01c53aae7c897a10f9cc75b50954f34be38dbeac5b7cd67853"
     ],
-    "points": "0xcca6281086d2393e5d881a4705474e351f929c2332049b0285ca0b1836a66763affb0e09a82d8921",
+    "points": "0x386b055d09b8f02034a4a423ee5f0729235ed21a7d9c056c03e3bb05b2e74e4a31ad955e72404709",
     "proof_offset": 10480,
-    "transcript_state": "0x5fefc89c3c760d791de259929e74538322932ac5ed16d65b9da7509091c7d541"
+    "transcript_state": "0x3f509fae19db7b4a9e4ae412a0d4a34df393576ad385528b2ab194b4b5124fd0"
   },
   "plonky3_rev": "0d803737b681774186cd283b1fd2d8e493655c82",
-  "proof_bytes": 112586,
+  "proof_bytes": 118018,
   "proofs": [
     {
       "file": "proof_0.bin",
@@ -717,12 +717,12 @@
       11288
     ],
     "pcs_fri_openings": [
-      73410,
-      112586
+      75738,
+      118018
     ],
     "pcs_input_openings": [
       11292,
-      73410
+      75738
     ],
     "pcs_query_pow": [
       11288,

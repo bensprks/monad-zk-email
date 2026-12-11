@@ -6,9 +6,9 @@
     "rev": "28e21de4740a7028094fc8ceb29faa6fbd8fcdd3"
   },
   "lib/monad-pq-zk": {
-    "branch": {
-      "name": "integration/v0.2.0",
-      "rev": "782a8ad8278142194b36d58147fae49310b0e801"
+    "tag": {
+      "name": "v0.3.0",
+      "rev": "0cba5991fdb1841154e0178319ea7979bef6368e"
     }
   },
   "lib/openzeppelin-contracts": {
