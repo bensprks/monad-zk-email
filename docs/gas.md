@@ -122,7 +122,7 @@ generation 13.2 ms, about 7.0 ms per signature.
 ## DKIM proof verification
 
 `DkimEmail100Verifier` (`crates/mze-air`, layout v2, 100 proven bits, built
-on `monad-pq-zk` tag `dkim-pin-782a8ad`) verifies one proof per call; the
+on `monad-pq-zk` `v0.2.0`) verifies one proof per call; the
 two `verify` rows in the table above are its proofs of `mze-dkim`'s two
 end-to-end test emails. Per FRI profile, the largest proof and charged gas
 over 3 independent proofs, measured the same way (Foundry 1.9.0, this

@@ -15,7 +15,7 @@ The signature verifier is [`ethereum/lean-sphincs`](https://github.com/ethereum/
 `LeanSphincs`, pinned at commit `28e21de4740a7028094fc8ceb29faa6fbd8fcdd3`
 (`contracts/lib/lean-sphincs`, MIT OR Apache-2.0). The DKIM proof verifier
 interface comes from [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk)
-(pinned to the `integration/v0.2.0` branch until v0.2.0 is tagged).
+(pinned to release [`v0.2.0`](https://github.com/bensprks/monad-pq-zk/releases/tag/v0.2.0)).
 
 > **Status: early scaffold.** The account verifies real leanSPHINCS
 > signatures with upstream's verifier, which its authors describe as under
