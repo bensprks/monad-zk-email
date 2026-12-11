@@ -180,9 +180,23 @@ Account signatures:
 - The mail provider, the recipient inbox and any relay that sees the email
   learn the account address from the Subject. Email recovery is not private
   from them.
-- Hiding rests on the proof system being zero-knowledge. `monad-pq-zk` uses a
-  hiding FRI PCS; its zero-knowledge argument has not had external review, so
-  do not rely on this for production privacy.
+- Hiding rests on the proof system being zero-knowledge. `monad-pq-zk` `v0.3.0`
+  uses a hiding FRI PCS with **248-bit (32 B) Merkle leaf salts**
+  (`SALT_ELEMS = 8`), lifting the salt-only QROM HVZK distinguishing floor on
+  `DkimEmail100Verifier` (`2^14` rows, `log_blowup = 7`, 3 input trees + FRI
+  rounds) from `65.65` bits (`v0.2.0`, `SALT_ELEMS = 5`) to **`112.13` bits**
+  (`q · 2^-112.13`, `< 2^-48` at `2^64` quantum queries) against
+  harvest-now-decrypt-later attacks on users' email addresses. The compiled
+  salted-Merkle / Fiat–Shamir HVZK proof has not had external cryptographic
+  review, so do not rely on this for production privacy.
+- **Soundness profile.** `DkimEmail100Verifier` targets 100 proven classical
+  bits (`100.37` uncapped RBR / `48.89` concrete CMS19 QROM bits). Because DKIM
+  uses classical RSA-2048 signatures protected by the 1–90 day veto window, and
+  because `DkimAir`'s `2^14`-row challenge-phase soundness (`133.30` bits minus
+  the Johnson list-decoding list `log2 L`) caps list-decoding profiles at
+  `126–127` RBR bits (below the `130.59` RBR needed for 64-bit concrete QROM
+  soundness), the 100-bit profile is retained while upgrading leaf salts to 248
+  bits for long-term privacy.
 
 ## Signature scheme
 

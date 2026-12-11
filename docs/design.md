@@ -272,8 +272,8 @@ build), and should be held only while signing.
   `monad-pq-zk`'s Rescue-24, which cost about 1.86M of the verifier's gas;
   with SHA-256 on the existing rows the verifier went from 11.2M to 9.5M
   charged gas (both measured in `monad-pq-zk`). With program-mode constraint
-  evaluation, `BasePolyEval` in the hook, and the DFA LogUp table,
-  `DkimEmail100Verifier` measures 8.05M in this repository
+  evaluation, `BasePolyEval` in the hook, the DFA LogUp table, and `v0.3.0`'s
+  248-bit leaf salts, `DkimEmail100Verifier` measures 8.10M in this repository
   ([gas](gas.md)). The price is a smaller
   header budget: the Subject and signed headers share 40 SHA-256 blocks, which
   leaves 2295 bytes of signed headers next to the standard command.

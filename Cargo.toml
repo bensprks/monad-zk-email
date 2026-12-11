@@ -9,10 +9,10 @@ license = "MIT"
 repository = "https://github.com/bensprks/monad-zk-email"
 
 [workspace.dependencies]
-# The proving crate (mze-air) uses the monad-pq-zk v0.2.0 release; keep this tag equal to the
+# The proving crate (mze-air) uses the monad-pq-zk v0.3.0 release; keep this tag equal to the
 # contracts/lib/monad-pq-zk submodule.
 # mze-dkim itself needs no field arithmetic since layout v2 (SHA-256 commitment and nullifier).
-monad-pq-prover = { git = "https://github.com/bensprks/monad-pq-zk", tag = "v0.2.0" }
+monad-pq-prover = { git = "https://github.com/bensprks/monad-pq-zk", tag = "v0.3.0" }
 p3-air = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 p3-field = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 p3-matrix = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }

@@ -2,57 +2,57 @@
   "air": "DkimAir",
   "challenges": {
     "alpha": [
-      1773559232,
-      1277264756,
-      1980073831,
-      157376446,
-      2048676993
+      1449099842,
+      1526804130,
+      907359141,
+      577039088,
+      1891931661
     ],
     "aux": [
       [
-        1574818676,
-        686708054,
-        1240152794,
-        1848887327,
-        824754436
+        130201870,
+        1256689567,
+        76709388,
+        868417975,
+        1849239660
       ],
       [
-        92519630,
-        614271331,
-        1643795173,
-        1219134917,
-        1409023936
+        588011140,
+        1260222598,
+        1347067816,
+        2029561910,
+        1920328690
       ]
     ],
     "challenge_values": [
       [
-        710468205,
-        202970576,
-        1952241758,
-        600632342,
-        1144424731
+        811052879,
+        925196043,
+        456408432,
+        1425752810,
+        1989382934
       ],
       [
-        1339861748,
-        2072253811,
-        1659012702,
-        520648008,
-        2113309233
+        442734281,
+        603185761,
+        1255587189,
+        1590867863,
+        106562003
       ],
       [
-        1431537990,
-        116118154,
-        2111086793,
-        1602098675,
-        1825642206
+        192479543,
+        567246256,
+        610587576,
+        1976794346,
+        210574370
       ]
     ],
     "zeta": [
-      871297047,
-      272945738,
-      719625476,
-      1380526660,
-      1831690311
+      1222458718,
+      1509303187,
+      2071386053,
+      1207193,
+      1184098693
     ]
   },
   "command": "mze-prove --log-blowup 1 --queries 2 --max-log-arity 3 --log-final-poly 2 --query-pow 8 --ood-pow 8 --batch-pow 8 --commit-pow 8 --proofs 2 --seed 7 --contract-name DkimEmailTestVerifier --hook-import ../../src/verifier/DkimChallengeValues.sol",
@@ -89,19 +89,19 @@
     "trace_width": 197
   },
   "contract": "DkimEmailTestVerifier",
-  "field_layout_count": 3712,
+  "field_layout_count": 3760,
   "pcs": {
     "commitments": [
-      "0xc82d6f42d70da207b936e96779ede2d8bf5a2a1175472172a3d47f44d0c62808",
-      "0x6c960415312e7e7f16645e84964c203a8beccb82346690de6c974e182efca4df",
-      "0x9c6d0178be505eb3df43cdda255226787af8a465c4a836b588d19253346e6265"
+      "0x744d81a9e199d89c843a76acbb93a073cc0718e78163494abafa6004cc86d25b",
+      "0xe1668f0bee52fedcddb3fadabe1d87c4357986799aa341d7b2f87c3a3ee8e40f",
+      "0xf50a627231e09cfeff902d4ac710006a1e30f7a7f9b4164b71a9fac6f08385ea"
     ],
-    "points": "0x56c15041f7c43468add9897c58ef2102a819ed7b6b848845edce2e1d061dd55e55afc6638bf13168",
+    "points": "0xcfc41f1ef20aa9589c91206b8cdeda7340a4bb3177aff1659210ef4f0b75a03b2bd87040d2493324",
     "proof_offset": 10480,
-    "transcript_state": "0x74082ac048dadaaeed2d604752492a44aae49d041044d24ab3eef017b2e75000"
+    "transcript_state": "0xe59ea0f5e8480e784693e98500126b997b76d7c5d9f62393c8dd3d5e735fe100"
   },
   "plonky3_rev": "0d803737b681774186cd283b1fd2d8e493655c82",
-  "proof_bytes": 20048,
+  "proof_bytes": 19728,
   "proofs": [
     {
       "file": "proof_0.bin",
@@ -718,12 +718,12 @@
       11244
     ],
     "pcs_fri_openings": [
-      16630,
-      20048
+      16510,
+      19728
     ],
     "pcs_input_openings": [
       11248,
-      16630
+      16510
     ],
     "pcs_query_pow": [
       11244,

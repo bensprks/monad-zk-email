@@ -271,6 +271,22 @@ contract DkimEmailVerifierTest is Test {
         verifier.verify(pis1, proof0);
     }
 
+    function test_RejectsNonCanonical248BitLeafSaltInInputAndFriOpenings() public {
+        (string memory json, uint32[] memory pis, bytes memory proof) = _loadAt(0);
+        // Input opening leaf layout for trace matrix (197 public + 5 random = 202 elems = 808 B, then 8 salt elems = 32 B).
+        uint256 inOff = _section(json, "pcs_input_openings")[0];
+        for (uint256 s = 0; s < 8; ++s) {
+            vm.expectRevert(KoalaBear5.NonCanonicalFieldElement.selector);
+            verifier.verify(pis, _addPLE(proof, inOff + 202 * 4 + s * 4));
+        }
+        // FRI round 0 opening entry layout (arity 8 -> 7 sibling EF5s = 140 B, then 8 salt elems = 32 B).
+        uint256 friOff = _section(json, "pcs_fri_openings")[0];
+        for (uint256 s = 0; s < 8; ++s) {
+            vm.expectRevert(KoalaBear5.NonCanonicalFieldElement.selector);
+            verifier.verify(pis, _addPLE(proof, friOff + 7 * 20 + s * 4));
+        }
+    }
+
     // ---------------------------------------------------------------- helpers
 
     function _expectHookRevert(

@@ -1471,6 +1471,51 @@ fn aux_soundness_follows_the_constraints() {
     assert_eq!(DkimAir::new().aux_soundness_bits(LOG_HEIGHT), Some(bits));
 }
 
+/// Soundness and 248-bit leaf-salt QROM HVZK audit for `DkimAir` under `monad-pq-zk` v0.3.0.
+///
+/// `DkimAir` commits 3 input LDE trees (main trace, aux trace, merged quotient) of height
+/// `2^(LOG_HEIGHT + 1 + log_blowup)` plus every FRI round tree.
+#[test]
+fn production_profile_soundness_and_salt_hvzk() {
+    use monad_pq_prover::FriConfig;
+    use monad_pq_prover::stark_gen::{
+        proven_bits, qrom_salt_hvzk_bits, qrom_soundness_bits, rbr_soundness_bits,
+    };
+
+    let air = DkimAir::new();
+    let prod = FriConfig {
+        log_blowup: 7,
+        log_final_poly_len: 3,
+        max_log_arity: 3,
+        num_queries: 22,
+        batch_pow_bits: 0,
+        commit_pow_bits: 0,
+        query_pow_bits: 24,
+    };
+    let classical = proven_bits(&air, LOG_HEIGHT, &prod, 0);
+    let rbr = rbr_soundness_bits(&air, LOG_HEIGHT, &prod, 0);
+    let qrom = qrom_soundness_bits(&air, LOG_HEIGHT, &prod, 0);
+    let salt_hvzk = qrom_salt_hvzk_bits(LOG_HEIGHT, &prod, 3);
+    assert_eq!(classical, 100);
+    assert!((100.0..101.0).contains(&rbr), "rbr={rbr:.2}");
+    assert!((48.5..49.5).contains(&qrom), "qrom={qrom:.2}");
+    assert!(salt_hvzk >= 112.0, "salt_hvzk={salt_hvzk:.2}");
+
+    // Johnson LDR list-decoding caps the former 128-bit profiles below 130.59 RBR (64 QROM).
+    let lb7_q30 = FriConfig {
+        log_blowup: 7,
+        log_final_poly_len: 3,
+        max_log_arity: 3,
+        num_queries: 30,
+        batch_pow_bits: 25,
+        commit_pow_bits: 18,
+        query_pow_bits: 25,
+    };
+    assert_eq!(proven_bits(&air, LOG_HEIGHT, &lb7_q30, 0), 126);
+    assert!(rbr_soundness_bits(&air, LOG_HEIGHT, &lb7_q30, 0) < 127.0);
+    assert!(qrom_soundness_bits(&air, LOG_HEIGHT, &lb7_q30, 0) < 64.0);
+}
+
 /// [`public::challenge_value_degree`] bounds the degree of each challenge value in `gamma`: the
 /// forward difference of one order more vanishes over base-field points.
 #[test]
