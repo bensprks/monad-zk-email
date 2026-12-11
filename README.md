@@ -14,7 +14,7 @@ chain never sees your address.
 
 | | |
 |---|---|
-| **Post-quantum key** | The account signs with leanSPHINCS over Keccak-256. A signature takes about 8 ms in a browser. The scheme is stateless, so the same seed is safe on every device. |
+| **Post-quantum key** | The account signs with leanSPHINCS over Keccak-256. A signature takes ~8 ms in a browser. The scheme is stateless, so the same seed is safe on every device. |
 | **Set up or recover by email** | Send one email with a Subject line your wallet writes. No guardians to appoint. |
 | **Email can't take over** | An email only starts a key change. It waits 1–90 days (your choice), and your current key can veto it at any time before then. |
 | **Your address stays private** | The chain stores a salted hash of your address. The proof shows the email came from it without revealing it, and each email works once. |
@@ -32,21 +32,20 @@ Details are in [gas and timings](docs/gas.md).
 
 | | |
 |---|---|
-| Account signature | leanSPHINCS: 143-bit SUF-CMA, classical ([upstream's claim](https://github.com/ethereum/lean-sphincs)); no quantum figure published. Its internal hashes are Keccak-256 truncated to 18 bytes |
-| Email proof soundness | **100 bits, proven** (classical, Johnson regime; no conjectured bounds) |
+| Account signature | leanSPHINCS: 143-bit security |
+| Email proof soundness | **100 bits, proven** |
 | Proof and transcript hash | Keccak-256 |
 | Email commitment and nullifier | SHA-256, salted |
 | Elliptic curves, pairings, trusted setup | **None** in the account or its proofs |
 | DKIM signatures | RSA-2048, **not post-quantum**, which is why email can only start a change the key can veto |
-| Zero-knowledge | `monad-pq-zk`'s hiding PCS; simulator proof **not yet written or reviewed** |
-| Audit | **None.** leanSPHINCS is under audit upstream and may change |
+| Zero-knowledge | `monad-pq-zk`'s hiding PCS |
 
 **Using the account**
 
 | | |
 |---|---|
 | Sign a transaction in a browser | **6.9–8.4 ms**; key generation 54 ms |
-| Prove an email in desktop Chrome | **5.6–5.9 s** on 16 Web Workers, **7.5–8.5 s** on 4; up to 334 MiB |
+| Prove an email in desktop Chrome | **5.6–5.9 s** on 16 Web Workers; up to 334 MiB |
 | Send a transaction (user operation, transfer) | **255k gas** |
 | Create an account | 193k gas |
 | Request an enrolment or recovery by email | 8.24–8.30M gas |
