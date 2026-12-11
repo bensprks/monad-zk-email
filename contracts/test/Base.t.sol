@@ -80,6 +80,13 @@ abstract contract Base is Test {
         return MockSig.sign(P, root, message);
     }
 
+    /// @notice The account signature of `m0 || m1[:4]` under the mock test key with commitment `key`.
+    function signTagged(bytes32 key, bytes32 m0, bytes32 m1) internal view returns (bytes memory) {
+        require(bytes(_keyLabels[key]).length != 0, "unknown test key");
+        (bytes32 P, bytes32 root) = MockSig.publicKey(_keyLabels[key]);
+        return MockSig.signTagged(P, root, m0, m1);
+    }
+
     function newAccount(bytes32 key, bytes32 salt) internal returns (HashSigAccount) {
         return factory.createAccount(
             key,

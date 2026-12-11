@@ -154,6 +154,16 @@ in DNS for a while, sometimes for years. Governance must:
 | old unsent email found later | `expires` in the command |
 | relayer swaps the new key | key in the command |
 
+Owner paths (`executeWithSig`, `isValidSignature`):
+
+| attack | stopped by |
+|---|---|
+| a relayed batch submitted twice | its nonce, spent on first use |
+| a batch, or an ERC-1271 signature, used on another account or chain | account and chain in the signed message |
+| a signature for one path used on another | the 4-byte tag at the end of every signed message |
+| an old, unsubmitted batch | its `deadline`, or `cancelNonce` |
+| a batch signed by a key the account has since replaced | the account checks the current key only |
+
 ## Privacy
 
 - The From address is public only as a salted SHA-256 commitment. The salt
@@ -190,3 +200,7 @@ implement ERC-1271.
 
 Anyone may submit `request` and `execute`. A relayer cannot change a bound
 field; it can only delay or censor, and `expires` bounds the window.
+
+The same holds for `executeWithSig`: the relayer pays the gas and cannot change
+the calls, nonce or deadline. It can withhold a batch or choose its order; a
+batch that depends on another should carry both calls.

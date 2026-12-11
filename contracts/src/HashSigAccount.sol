@@ -4,6 +4,7 @@ pragma solidity ^0.8.30;
 import {LeanSphincs} from "lean-sphincs/LeanSphincs.sol";
 
 import {IAccount, IRecoverableAccount, PackedUserOperation} from "./interfaces/IAccount.sol";
+import {IERC1271} from "./interfaces/IERC1271.sol";
 import {ILeanSphincsVerifier} from "./interfaces/ILeanSphincsVerifier.sol";
 import {IRecoveryModule} from "./interfaces/IRecoveryModule.sol";
 
@@ -14,8 +15,19 @@ import {IRecoveryModule} from "./interfaces/IRecoveryModule.sol";
 ///      shared by every clone.
 ///
 ///      Key and signature: `signerKey = keccak256(P || root)` over the 36-byte leanSPHINCS public key
-///      (18 + 18 bytes). A user operation's signature is `P || root || sig`, 36 + 5,646 = 5,682 bytes,
-///      and `sig` signs the 36-byte message `userOpHash || 00000000`.
+///      (18 + 18 bytes). Every account signature is `P || root || sig`, 36 + 5,646 = 5,682 bytes, and
+///      `sig` signs a 36-byte message `m0 || tag`. The 4-byte tag says what is signed, so a signature
+///      for one use never passes as another:
+///
+///        00000000  user operation (ERC-4337)   m0 = userOpHash
+///        00000001  ERC-1271 hash               m0 = keccak256(abi.encode(SIGNED_HASH_TYPEHASH, chainid, account, hash))
+///        00000002  relayed calls               m0 = keccak256(abi.encode(EXECUTE_TYPEHASH, chainid, account,
+///                                                         keccak256(abi.encode(calls)), nonce, deadline))
+///
+///      Entry points: the EntryPoint (`validateUserOp`), anyone relaying a signed batch
+///      (`executeWithSig`), and contracts that ask whether the account signed a hash
+///      (`isValidSignature`), for example a registry the account owns an identity in. An implementation
+///      deployed with a zero EntryPoint has no ERC-4337 path: `validateUserOp` always reverts.
 ///
 ///      Verifier: the implementation contains `ethereum/lean-sphincs`'s `LeanSphincs` verifier
 ///      unchanged (inherited), and by default `sigVerifier` is the implementation itself, which a
@@ -31,7 +43,7 @@ import {IRecoveryModule} from "./interfaces/IRecoveryModule.sol";
 ///      refuse a module that does not report the account configured, and an account created without
 ///      a key must have one. Each module change advances `moduleEpoch`, which a module uses to drop
 ///      state from before the change even if its removal hook did not run.
-contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
+contract HashSigAccount is IAccount, IRecoverableAccount, IERC1271, LeanSphincs {
     struct Call {
         address target;
         uint256 value;
@@ -40,7 +52,19 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
 
     uint256 internal constant SIG_VALIDATION_FAILED = 1;
 
-    /// @notice Bytes of a user operation's signature: public key (36) and leanSPHINCS signature (5,646).
+    /// @notice Message tags: the last 4 of the 36 bytes leanSPHINCS signs, left-aligned in a word.
+    bytes32 public constant TAG_USER_OP = bytes32(bytes4(0x00000000));
+    bytes32 public constant TAG_SIGNED_HASH = bytes32(bytes4(0x00000001));
+    bytes32 public constant TAG_EXECUTE = bytes32(bytes4(0x00000002));
+
+    bytes32 public constant SIGNED_HASH_TYPEHASH =
+        keccak256("HashSigAccount.SignedHash(uint256 chainId,address account,bytes32 hash)");
+    bytes32 public constant EXECUTE_TYPEHASH = keccak256(
+        "HashSigAccount.Execute(uint256 chainId,address account,bytes32 callsHash,uint256 nonce,uint256 deadline)"
+    );
+    bytes4 internal constant ERC1271_MAGIC = 0x1626ba7e;
+
+    /// @notice Bytes of an account signature: public key (36) and leanSPHINCS signature (5,646).
     uint256 public constant SIGNATURE_LENGTH = 5682;
     uint256 internal constant LEAN_SIGNATURE_LENGTH = 5646;
     /// @notice Gas given to a removed module's `onModuleRemoved` hook.
@@ -55,9 +79,12 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
     address public recoveryModule;
     /// @inheritdoc IRecoverableAccount
     uint64 public moduleEpoch;
+    /// @dev Spent `executeWithSig` nonces, 256 to a word: nonce `n` is bit `n & 255` of word `n >> 8`.
+    mapping(uint256 word => uint256 bits) internal _nonceBitmap;
 
     event SignerChanged(bytes32 indexed newKey, address indexed by);
     event RecoveryModuleChanged(address indexed module, uint64 epoch);
+    event NonceSpent(uint256 indexed nonce);
 
     error AlreadyInitialized();
     error NotEntryPoint();
@@ -68,6 +95,9 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
     error NoAuthority();
     error ModuleNotConfigured();
     error RemovalHookOutOfGas();
+    error SignatureExpired();
+    error NonceAlreadySpent();
+    error InvalidSignature();
 
     /// @param verifier_ Zero to verify with this implementation's own `LeanSphincs` code.
     constructor(address entryPoint_, ILeanSphincsVerifier verifier_) {
@@ -102,7 +132,7 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
         uint256 missingAccountFunds
     ) external returns (uint256 validationData) {
         if (msg.sender != entryPoint) revert NotEntryPoint();
-        validationData = _validateSignature(userOpHash, 0, userOp.signature);
+        validationData = _validateSignature(userOpHash, TAG_USER_OP, userOp.signature);
         if (missingAccountFunds != 0) {
             // The EntryPoint checks the deposit; a failed transfer surfaces there.
             (bool ok,) = payable(msg.sender).call{value: missingAccountFunds}("");
@@ -120,6 +150,61 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
         for (uint256 i = 0; i < calls.length; ++i) {
             _call(calls[i].target, calls[i].value, calls[i].data);
         }
+    }
+
+    // ---------------------------------------------------------------- relayed calls and ERC-1271
+
+    /// @notice Runs `calls` if the current key signed them, with `nonce` and `deadline`. Anyone may
+    ///         submit: the relayer pays the gas, the account pays any `value`. Nonces are unordered:
+    ///         each one works once, so signed batches may be submitted in any order. All calls succeed
+    ///         or the whole batch reverts and the nonce stays unspent.
+    function executeWithSig(Call[] calldata calls, uint256 nonce, uint256 deadline, bytes calldata signature)
+        external
+    {
+        if (block.timestamp > deadline) revert SignatureExpired();
+        _spendNonce(nonce);
+        if (_validateSignature(executeMessage(calls, nonce, deadline), TAG_EXECUTE, signature) != 0) {
+            revert InvalidSignature();
+        }
+        for (uint256 i = 0; i < calls.length; ++i) {
+            _call(calls[i].target, calls[i].value, calls[i].data);
+        }
+    }
+
+    /// @notice Spends `nonce` without running anything, to withdraw a signed batch nobody submitted yet.
+    ///         Only the account itself.
+    function cancelNonce(uint256 nonce) external {
+        if (msg.sender != address(this)) revert NotSelf();
+        _spendNonce(nonce);
+    }
+
+    function isNonceSpent(uint256 nonce) external view returns (bool) {
+        return _nonceBitmap[nonce >> 8] & (1 << (nonce & 255)) != 0;
+    }
+
+    /// @notice ERC-1271: whether the current key signed `hash` for this account on this chain.
+    function isValidSignature(bytes32 hash, bytes calldata signature) external view returns (bytes4) {
+        return _validateSignature(signedHashMessage(hash), TAG_SIGNED_HASH, signature) == 0
+            ? ERC1271_MAGIC
+            : bytes4(0xffffffff);
+    }
+
+    /// @notice The first 32 bytes of the message the key signs for `isValidSignature(hash, ...)`.
+    function signedHashMessage(bytes32 hash) public view returns (bytes32) {
+        return keccak256(abi.encode(SIGNED_HASH_TYPEHASH, block.chainid, address(this), hash));
+    }
+
+    /// @notice The first 32 bytes of the message the key signs for `executeWithSig`.
+    function executeMessage(Call[] calldata calls, uint256 nonce, uint256 deadline)
+        public
+        view
+        returns (bytes32)
+    {
+        return keccak256(
+            abi.encode(
+                EXECUTE_TYPEHASH, block.chainid, address(this), keccak256(abi.encode(calls)), nonce, deadline
+            )
+        );
     }
 
     // ---------------------------------------------------------------- key management
@@ -164,8 +249,8 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
     // ---------------------------------------------------------------- internal
 
     /// @dev 0 if `signature` is `P || root || sig` with `keccak256(P || root) == signerKey` and `sig` a
-    ///      valid leanSPHINCS signature of `m0 || m1[:4]`; else `SIG_VALIDATION_FAILED`. User operations
-    ///      pass `m1 = 0`; `m1` is a parameter so tests can drive this code with upstream vectors.
+    ///      valid leanSPHINCS signature of `m0 || m1[:4]`; else `SIG_VALIDATION_FAILED`. `m1` is the
+    ///      message tag (`TAG_*`); tests also drive this code with upstream vectors' arbitrary `m1`.
     function _validateSignature(bytes32 m0, bytes32 m1, bytes calldata signature)
         internal
         view
@@ -204,6 +289,14 @@ contract HashSigAccount is IAccount, IRecoverableAccount, LeanSphincs {
     function _enable(address module, bytes calldata moduleInit) internal {
         if (moduleInit.length != 0) _call(module, 0, moduleInit);
         if (!IRecoveryModule(module).isConfigured(address(this))) revert ModuleNotConfigured();
+    }
+
+    function _spendNonce(uint256 nonce) internal {
+        uint256 bit = 1 << (nonce & 255);
+        uint256 bits = _nonceBitmap[nonce >> 8];
+        if (bits & bit != 0) revert NonceAlreadySpent();
+        _nonceBitmap[nonce >> 8] = bits | bit;
+        emit NonceSpent(nonce);
     }
 
     function _setSigner(bytes32 newKey) internal {

@@ -307,6 +307,23 @@ def bench() -> list[dict]:
         handle("account: handleOp 1-wei transfer again (real leanSPHINCS signature)", transfer)
         first["standard_gas"] = 21000 + standard_calldata(first) + first["execution_gas"]
 
+        # The owner paths: a batch relayed by someone else (here the deployer), and ERC-1271.
+        deadline = str(c.now() + 86400)
+        calls = f"[({DEV_ADDR},1,0x)]"
+        for nonce, label in ((0, "first nonce in its word"), (1, "next nonce, same word")):
+            m0 = c.call(account, "executeMessage((address,uint256,bytes)[],uint256,uint256)(bytes32)",
+                        calls, str(nonce), deadline)
+            sig = run([str(MZE_SIGN), "sign-tagged", SIGNER_SEED, "2", m0], cwd=ROOT)
+            c.send(f"account: executeWithSig 1-wei transfer, relayed ({label}; real leanSPHINCS signature)",
+                   account, "executeWithSig((address,uint256,bytes)[],uint256,uint256,bytes)",
+                   calls, str(nonce), deadline, sig, trace=True)
+        hash32 = rand32(rng)
+        sig = run([str(MZE_SIGN), "sign-tagged", SIGNER_SEED, "1",
+                   c.call(account, "signedHashMessage(bytes32)(bytes32)", hash32)], cwd=ROOT)
+        assert c.call(account, "isValidSignature(bytes32,bytes)(bytes4)", hash32, sig) == "0x1626ba7e"
+        c.send("account: isValidSignature, sent as a transaction (real leanSPHINCS signature)",
+               account, "isValidSignature(bytes32,bytes)", hash32, sig, trace=True)
+
         # Recovery started and vetoed by the current key.
         request("module: request (recover; mock DKIM verifier)", "0x" + "22" * 32)
         veto = run(["cast", "calldata", "execute(address,uint256,bytes)", module, "0", run(["cast", "calldata", "veto()"])])

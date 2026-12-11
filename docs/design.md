@@ -12,13 +12,13 @@ timelocked authority the current key can veto, never the sole authority
 
 | component | role |
 |---|---|
-| [`HashSigAccount`](../contracts/src/HashSigAccount.sol) | ERC-4337 account (EntryPoint v0.7/v0.8 `PackedUserOperation`). Verifies a leanSPHINCS signature of the user operation hash with `ethereum/lean-sphincs`'s `LeanSphincs` verifier (inherited by the implementation), keeps no signature state, and takes key changes from its recovery module. |
+| [`HashSigAccount`](../contracts/src/HashSigAccount.sol) | Smart account whose key is leanSPHINCS, verified with `ethereum/lean-sphincs`'s `LeanSphincs` (inherited by the implementation). Three entry points: ERC-4337 user operations (EntryPoint v0.7/v0.8 `PackedUserOperation`), batches anyone relays (`executeWithSig`), and ERC-1271 (`isValidSignature`). Takes key changes from its recovery module. |
 | [`HashSigAccountFactory`](../contracts/src/HashSigAccountFactory.sol) | ERC-1167 clones at CREATE2 addresses that commit to the initial key and recovery setup. |
 | [`EmailRecoveryModule`](../contracts/src/EmailRecoveryModule.sol) | Per account: email commitment, delay, nonce and at most one pending key change. Builds the DKIM statement's public inputs and calls the verifier. |
 | [`DkimKeyRegistry`](../contracts/src/DkimKeyRegistry.sol) | (domain, selector) → RSA-2048 modulus, with timelocked governance, immediate revocation, and per-account pin or override. |
 | [`DkimPublicInputs`](../contracts/src/lib/DkimPublicInputs.sol) | Layout v2 of the statement's public inputs and the Subject command text. |
 | [`crates/mze-dkim`](../crates/mze-dkim) | Parses a raw `.eml`, canonicalizes, verifies DKIM natively, and emits the prover witness and public inputs. |
-| [`packages/sdk`](../packages/sdk) | Subject command, `mailto:` link, public-input encoding. |
+| [`packages/sdk`](../packages/sdk) | Subject command, `mailto:` link, public-input encoding, owner-path messages, leanSPHINCS seeds from a passkey (through Mera). |
 
 ### Signature verifier
 
@@ -132,11 +132,77 @@ any pending change stale; re-enabling requires configuring again.
 account with email recovery enabled can always be recovered by a fresh email
 once governance serves the slot an unrevoked key.
 
-**Veto.** The account (its current key, through a user operation) calls
-`module.veto()`.
+**Veto.** The account (its current key, through a user operation or a relayed
+batch) calls `module.veto()`.
 
 **Rotate.** The account calls `setSigner(newKey)` on itself; email is not
 involved.
+
+## Owner mode: ERC-1271 and relayed calls
+
+The account can be the owner of another contract's identity, for example the
+owner of a member's Lens Account in Community Passport, where a grant registry
+asks the owner whether it signed a grant, and the Passport's relayer pays the
+gas. That needs two things ERC-4337 does not give:
+
+- **`isValidSignature(hash, signature)`** (ERC-1271). The key signs
+  `signedHashMessage(hash) || 00000001`, where `signedHashMessage(hash) =
+  keccak256(abi.encode(SIGNED_HASH_TYPEHASH, chainid, account, hash))`. The
+  hash is typically an EIP-712 digest that already names its verifying
+  contract; binding the account and chain as well means a signature for one
+  account never passes for another account with the same key.
+- **`executeWithSig(calls, nonce, deadline, signature)`**. Anyone submits; the
+  key signs `executeMessage(calls, nonce, deadline) || 00000002`. Nonces are
+  unordered (a bitmap, 256 to a storage word), so a member's devices can sign
+  batches without coordinating, and the relayer can submit them in any order.
+  Each nonce works once; `cancelNonce` (only the account) withdraws a signed
+  batch nobody submitted. A failing call reverts the whole batch, and the
+  nonce stays unspent.
+
+**Message tags.** Every signature covers 36 bytes, `m0 || tag`, and the 4-byte
+tag says what is signed: `00000000` a user operation, `00000001` an ERC-1271
+hash, `00000002` a relayed batch. A signature made for one path fails on the
+others even when the 32-byte `m0` is the same.
+
+**ERC-4337 is optional.** An implementation deployed with a zero EntryPoint has
+no user-operation path (`validateUserOp` always reverts), and the account is
+driven by relayed batches alone. Both paths can also be live at once.
+
+The owner paths use the same key, the same verifier and the same recovery
+module: an email recovery replaces the key that signs batches and ERC-1271
+messages, and the current key can veto it from a relayed batch.
+
+## Keys from a passkey (Mera)
+
+[Mera](https://github.com/category-labs/mera) turns a passkey into 32 secret
+bytes, the WebAuthn PRF output, inside the browser. The SDK uses it for the
+leanSPHINCS seed (`packages/sdk/src/passkey.ts`, mirrored by
+`crates/mze-sign`):
+
+```text
+prfSalt      = SHA-256("monad-zk-email.leansphincs.prf.v1")
+prf          = the passkey's PRF output for prfSalt                       32 bytes
+seed(index)  = SHA-256("MZES" || 00000001 || prf || index[4, big-endian])  32 bytes
+```
+
+- **Separate from Mera's own keys.** The salt is not Mera's default, so the
+  same passkey's Mera EVM and Solana keys are unrelated to its leanSPHINCS keys.
+- **Every device.** A synced passkey gives the same seed on each of the
+  member's devices. leanSPHINCS is stateless, so signing from several devices
+  is safe; the lifetime limit (340,000 signatures per key) still applies.
+- **Rotation.** `index` 1, 2, … give unrelated keys from the same passkey;
+  `setSigner` moves the account to the next.
+- **Post-quantum.** The PRF is symmetric (CTAP's `hmac-secret` is
+  HMAC-SHA-256 under a secret the authenticator keeps with the credential); the
+  passkey's own P-256 key signs the WebAuthn assertion but does not enter the
+  seed.
+- **What the passkey is not.** Losing the passkey loses the key, which is what
+  email recovery is for. The email commitment's salt must therefore not come
+  from the passkey: recovery needs it exactly when the passkey is gone.
+
+The SDK has no leanSPHINCS signer: the seed goes to one, for example
+`leansphincs-rs` built for WebAssembly (`crates/mze-sign` wraps the native
+build), and should be held only while signing.
 
 ## Choices
 

@@ -1,6 +1,6 @@
 [package]
 name = "mze-sign"
-description = "leanSPHINCS signing for monad-zk-email accounts: keys, user operation messages and account signatures"
+description = "leanSPHINCS signing for monad-zk-email accounts: keys (also from a passkey PRF output), tagged messages and account signatures"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,8 +9,8 @@ repository.workspace = true
 [dependencies]
 hex.workspace = true
 leansphincs.workspace = true
+sha2.workspace = true
+tiny-keccak.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-sha2.workspace = true
-tiny-keccak = { version = "2.0.2", features = ["keccak"] }

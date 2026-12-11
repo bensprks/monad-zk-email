@@ -15,6 +15,8 @@ chain never sees your address.
 | | |
 |---|---|
 | **Post-quantum key** | The account signs with leanSPHINCS over Keccak-256. A signature takes ~8 ms in a browser. The scheme is stateless, so the same seed is safe on every device. |
+| **Key from a passkey** | With [Mera](https://github.com/category-labs/mera), your passkey gives the account's key in the browser, on every device the passkey syncs to. Nothing to install or back up. |
+| **Owner of other accounts** | Contracts can ask the account whether it signed something (ERC-1271), and anyone can relay calls it signed. So it can own, for example, a Lens Account, with an app paying the gas. ERC-4337 is optional. |
 | **Set up or recover by email** | Send one email with a Subject line your wallet writes. No guardians to appoint. |
 | **Email can't take over** | An email only starts a key change. It waits 1–90 days (your choice), and your current key can veto it at any time before then. |
 | **Your address stays private** | The chain stores a salted hash of your address. The proof shows the email came from it without revealing it, and each email works once. |
@@ -47,6 +49,8 @@ Details are in [gas and timings](docs/gas.md).
 | Sign a transaction in a browser | **6.9–8.4 ms**; key generation 54 ms |
 | Prove an email in desktop Chrome | **5.6–5.9 s** on 16 Web Workers; up to 334 MiB |
 | Send a transaction (user operation, transfer) | **255k gas** |
+| Send a transaction through a relayer, who pays | 252–263k gas |
+| Signature check by another contract (ERC-1271) | 107k gas, plus the signature's calldata |
 | Create an account | 193k gas |
 | Request an enrolment or recovery by email | 8.24–8.30M gas |
 | Execute it after the delay | 123k gas (recovery), 141k (enrolment) |
@@ -88,8 +92,8 @@ Design: [design](docs/design.md), [threat model](docs/threat-model.md),
 | [`contracts`](contracts) | `HashSigAccount` (ERC-4337), `HashSigAccountFactory`, `EmailRecoveryModule`, `DkimKeyRegistry`, `DkimEmail100Verifier` (Foundry + Halmos). |
 | [`crates/mze-air`](crates/mze-air) | The email statement as a STARK, its prover (`mze-prove`) and the generated verifier. |
 | [`crates/mze-dkim`](crates/mze-dkim) | `.eml` parsing, DKIM canonicalization and verification, and the prover's witness (`mze-witness`). |
-| [`crates/mze-sign`](crates/mze-sign) | leanSPHINCS keys and user-operation signatures (`mze-sign`). |
-| [`packages/sdk`](packages/sdk) | TypeScript: the Subject command, `mailto:` link, email commitment and public-input encoding. |
+| [`crates/mze-sign`](crates/mze-sign) | leanSPHINCS keys, including from a passkey's PRF output, and account signatures (`mze-sign`). |
+| [`packages/sdk`](packages/sdk) | TypeScript: the Subject command, `mailto:` link, email commitment and public-input encoding, signed-message encoding, and keys from a passkey through Mera. |
 | [`scripts`](scripts) | Gas benchmark on `anvil --network monad`. |
 
 Built on [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk) for the STARK verifier, and on

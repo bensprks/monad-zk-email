@@ -19,7 +19,16 @@ library MockSig {
 
     /// @notice The account signature of `message` (a user operation hash) that the mock accepts.
     function sign(bytes32 P, bytes32 root, bytes32 message) internal pure returns (bytes memory) {
-        bytes32 tag = keccak256(abi.encode(P, root, message, bytes32(0)));
+        return signTagged(P, root, message, bytes32(0));
+    }
+
+    /// @notice As `sign`, for the message `m0 || m1[:4]` (`m1` one of `HashSigAccount.TAG_*`).
+    function signTagged(bytes32 P, bytes32 root, bytes32 m0, bytes32 m1)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        bytes32 tag = keccak256(abi.encode(P, root, m0, m1));
         return bytes.concat(bytes18(P), bytes18(root), tag, new bytes(5646 - 32));
     }
 }
