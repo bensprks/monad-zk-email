@@ -1,0 +1,9 @@
+[submodule "contracts/lib/forge-std"]
+	path = contracts/lib/forge-std
+	url = https://github.com/foundry-rs/forge-std
+[submodule "contracts/lib/monad-pq-zk"]
+	path = contracts/lib/monad-pq-zk
+	url = https://github.com/bensprks/monad-pq-zk
+[submodule "contracts/lib/lean-sphincs"]
+	path = contracts/lib/lean-sphincs
+	url = https://github.com/ethereum/lean-sphincs

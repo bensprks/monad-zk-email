@@ -1,0 +1,100 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.9.0
+      - run: forge fmt --check
+      - name: leanSPHINCS vectors match the pinned upstream tests
+        run: python3 -I ../scripts/lean_sphincs_vectors.py --check
+      - run: forge build --deny warnings
+      - run: forge lint --report-unused-suppressions
+      - run: forge test -vv
+
+  halmos:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.9.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install pinned Halmos and solvers
+        run: pip install --no-cache-dir halmos==0.3.3 z3-solver==4.12.6.0 yices-solver==2.6.4.post23
+      - name: Symbolic checks (DkimPublicInputs encoders)
+        run: halmos --contract DkimPublicInputsSymbolicTest
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  differential-parser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - name: Differential test, mze-dkim against the circuit's header parser (seeded corpus)
+        run: cargo test --locked -p mze-air --test differential
+
+  dkim-verifier:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: rustup show
+      - name: Regenerate the DKIM verifiers and proof fixtures with mze-prove; they must match byte for byte
+        run: |
+          TMP=$(mktemp -d)
+          cargo build --locked --release -p mze-air --bin mze-prove
+          ./target/release/mze-prove --log-blowup 7 --queries 22 --max-log-arity 3 --log-final-poly 3 \
+            --query-pow 24 --ood-pow 0 --batch-pow 0 --commit-pow 0 --proofs 2 --seed 42 \
+            --contract-name DkimEmail100Verifier \
+            --eml crates/mze-dkim/tests/fixtures/dkim-e2e-veto.eml --eml crates/mze-dkim/tests/fixtures/dkim-e2e-recover.eml \
+            --out-dir "$TMP/e2e" --sol-out "$TMP/DkimEmail100Verifier.sol"
+          cmp contracts/src/verifier/DkimEmail100Verifier.sol "$TMP/DkimEmail100Verifier.sol"
+          diff -ru contracts/test/fixtures/dkim-e2e "$TMP/e2e"
+          ./target/release/mze-prove --log-blowup 1 --queries 2 --max-log-arity 3 --log-final-poly 2 \
+            --query-pow 8 --ood-pow 8 --batch-pow 8 --commit-pow 8 --proofs 2 --seed 7 \
+            --contract-name DkimEmailTestVerifier --hook-import ../../src/verifier/DkimChallengeValues.sol \
+            --out-dir "$TMP/dkim" --sol-out "$TMP/DkimEmailTestVerifier.sol"
+          cmp contracts/test/verifier/DkimEmailTestVerifier.sol "$TMP/DkimEmailTestVerifier.sol"
+          diff -ru contracts/test/fixtures/dkim "$TMP/dkim"
+
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test

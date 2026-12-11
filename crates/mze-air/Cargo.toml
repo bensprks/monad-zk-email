@@ -1,0 +1,35 @@
+[package]
+name = "mze-air"
+description = "The DKIM email statement as a STARK AIR on monad-pq-zk's prover, its witness from mze-dkim, and the verifier and fixture generator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Prove on a rayon thread pool. Proofs are the same with and without it.
+parallel = ["monad-pq-prover/parallel"]
+
+[dependencies]
+monad-pq-prover.workspace = true
+mze-dkim = { path = "../mze-dkim" }
+num-bigint.workspace = true
+p3-air.workspace = true
+p3-field.workspace = true
+p3-matrix.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+rand_chacha = "0.3"
+rsa = { version = "0.9", default-features = false, features = ["std", "pem", "sha2"] }
+sha2.workspace = true
+
+[[bin]]
+name = "mze-prove"
+path = "src/bin/mze-prove.rs"
+
+# The differential test against mze-dkim runs as its own CI job (`differential-parser`), so a
+# divergence between the two parsers is reported apart from the unit tests.
+[[test]]
+name = "differential"
+test = false
