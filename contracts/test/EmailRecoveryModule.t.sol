@@ -346,6 +346,107 @@ contract EmailRecoveryModuleTest is Base {
         assertEq(account.signerKey(), key1);
     }
 
+    function test_KeyRotationPendingRevertsBeforeVerifier() public {
+        CalldataEcho echo = new CalldataEcho();
+        EmailRecoveryModule m = new EmailRecoveryModule(IDkimEmailVerifier(address(echo)), registry);
+        HashSigAccount account = factory.createAccount(
+            key0,
+            address(m),
+            abi.encodeCall(EmailRecoveryModule.configure, (commitment, RECOVERY_DELAY)),
+            "rot-before-verify"
+        );
+        registry.proposeKey(DOMAIN, SELECTOR, modulus2);
+        EmailRecoveryModule.Request memory r = EmailRecoveryModule.Request({
+            account: address(account),
+            domain: DOMAIN,
+            selector: SELECTOR,
+            newKey: key1,
+            expiry: uint64(vm.getBlockTimestamp() + 7 days),
+            nullifier: keccak256("rot-before-verify")
+        });
+        // If `_verify` ran first, `CalldataEcho` would revert with `Echo` instead.
+        vm.expectRevert(EmailRecoveryModule.KeyRotationPending.selector);
+        m.request(r, hex"");
+    }
+
+    function test_ReplaceExpiredRequestEmitsDropped() public {
+        HashSigAccount account = newAccount(key0, "replace-expired");
+        submit(email(account, key1));
+        vm.warp(uint256(module.pendingOf(address(account)).expiresAt) + 1);
+
+        Email memory e = email(account, key2);
+        EmailRecoveryModule.Request memory r = requestOf(e);
+        bytes memory proof = prove(e);
+        vm.expectEmit(address(module));
+        emit EmailRecoveryModule.KeyChangeDropped(
+            address(account), key1, EmailRecoveryModule.DropReason.Expired
+        );
+        vm.expectEmit(address(module));
+        emit EmailRecoveryModule.KeyChangeRequested(
+            address(account),
+            key2,
+            slotId,
+            keccak256(modulus1),
+            uint64(vm.getBlockTimestamp() + RECOVERY_DELAY),
+            false
+        );
+        module.request(r, proof);
+        assertEq(module.pendingOf(address(account)).newKey, key2);
+    }
+
+    function test_ReplaceDkimChangedRequestEmitsDropped() public {
+        HashSigAccount account = newAccount(key0, "replace-dkim");
+        submit(email(account, key1));
+        registry.proposeKey(DOMAIN, SELECTOR, modulus2);
+        vm.warp(vm.getBlockTimestamp() + GOV_DELAY);
+        registry.activateKey(slotId);
+
+        Email memory e = email(account, key2);
+        e.modulus = modulus2;
+        EmailRecoveryModule.Request memory r = requestOf(e);
+        bytes memory proof = prove(e);
+        vm.expectEmit(address(module));
+        emit EmailRecoveryModule.KeyChangeDropped(
+            address(account), key1, EmailRecoveryModule.DropReason.DkimKeyChanged
+        );
+        vm.expectEmit(address(module));
+        emit EmailRecoveryModule.KeyChangeRequested(
+            address(account),
+            key2,
+            slotId,
+            keccak256(modulus2),
+            uint64(vm.getBlockTimestamp() + RECOVERY_DELAY),
+            false
+        );
+        module.request(r, proof);
+        assertEq(module.pendingOf(address(account)).newKey, key2);
+
+        // If both expired and DKIM-key-changed, Expired takes precedence, matching `execute`.
+        vm.warp(uint256(module.pendingOf(address(account)).expiresAt) + 1);
+        bytes memory modulus3 = fakeModulus("key-3");
+        registry.proposeKey(DOMAIN, SELECTOR, modulus3);
+        vm.warp(vm.getBlockTimestamp() + GOV_DELAY);
+        registry.activateKey(slotId);
+        Email memory e3 = email(account, key1);
+        e3.modulus = modulus3;
+        EmailRecoveryModule.Request memory r3 = requestOf(e3);
+        bytes memory proof3 = prove(e3);
+        vm.expectEmit(address(module));
+        emit EmailRecoveryModule.KeyChangeDropped(
+            address(account), key2, EmailRecoveryModule.DropReason.Expired
+        );
+        vm.expectEmit(address(module));
+        emit EmailRecoveryModule.KeyChangeRequested(
+            address(account),
+            key1,
+            slotId,
+            keccak256(modulus3),
+            uint64(vm.getBlockTimestamp() + RECOVERY_DELAY),
+            false
+        );
+        module.request(r3, proof3);
+    }
+
     // ---------------------------------------------------------------- verifier calldata
 
     /// The hand-built verifier call is byte-for-byte the ABI encoder's, for proofs of any length.
