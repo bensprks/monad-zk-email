@@ -877,9 +877,83 @@ fn parser_tag_fws() {
         };
         assert!(dkim(&run, parser::State::ValD) > 0 && dkim(&run, parser::State::ValS) > 0);
     }
-    for bad in ["l = 5; h=", "l =5; h=", "l= 5; h=", "d = evil.test; h="] {
+    for bad in [
+        "l = 5; h=",
+        "l =5; h=",
+        "l= 5; h=",
+        " l=10; h=",
+        "d = evil.test; h=",
+    ] {
         let hdr = edit(h, " h=", &format!(" {bad}"));
+        assert!(parser::run(&hdr).is_err(), "{bad} accepted by parser::run");
         assert!(derive_header(&f, hdr).is_err(), "{bad} accepted");
+    }
+}
+
+/// Regression: two spaces before `l=` (`;  l=10;`) must be rejected by both `parser::run` and the
+/// AIR itself (no choice of states in `TagStart` on `SP, SP, l, =` passes the parser transitions).
+#[test]
+fn rejects_double_space_before_l_tag() {
+    let (f, main, pv) = honest(0);
+    let bad = edit(&f.input.header, " h=", "  l=10; h=");
+    assert!(parser::run(&bad).is_err(), "`;  l=10;` accepted by parser");
+    let aux = DkimAir::new().generate_aux_trace(&main, &pv, &test_challenges());
+    // Find a `TagStart` row reading `SP` followed by at least 3 more `PH` rows in the same block.
+    let ts_col = STATE + State::TagStart as usize;
+    let r = rows_where(&main, |row| {
+        row[PH] == F::ONE && row[ts_col] == F::ONE && row[BYTE] == F::from_u8(b' ')
+    })
+    .into_iter()
+    .find(|&r| (0..4).all(|k| main.values[(r + k) * WIDTH + PH] == F::ONE))
+    .expect("TagStart SP row with 4 PH rows");
+    let set_seq = |bytes: [u8; 4], states: [State; 5]| {
+        let mut m = main.clone();
+        for (k, &b) in bytes.iter().enumerate() {
+            m.values[(r + k) * WIDTH + BYTE] = F::from_u8(b);
+            let bits = parser::class_bits(b);
+            for c in 0..parser::NUM_CLASS_BITS {
+                m.values[(r + k) * WIDTH + IND + c] = F::from_u32((bits >> c) & 1);
+            }
+        }
+        for (k, &s) in states.iter().enumerate() {
+            for j in 0..parser::NUM_STATES {
+                m.values[(r + k) * WIDTH + STATE + j] = F::from_bool(j == s as usize);
+            }
+        }
+        m
+    };
+    let parser_fails = |m: &RowMajorMatrix<F>| -> std::collections::BTreeSet<String> {
+        failures_in(m, &aux, &pv, r..r + 4, usize::MAX)
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect()
+    };
+    // Valid control: `;  x=` stays in TagStart on both spaces, then enters Tag on `x` and `=`.
+    let control = parser_fails(&set_seq(
+        [b' ', b' ', b'x', b'='],
+        [
+            State::TagStart,
+            State::TagStart,
+            State::TagStart,
+            State::Tag,
+            State::Tag,
+        ],
+    ));
+    // Every attempted state path on `;  l=` must fail at least one parser constraint not failed by
+    // the control (including the old `TagStart -> TagStartSp -> Tag` escape).
+    for s1 in [State::TagStart, State::Tag] {
+        for s2 in [State::TagStart, State::Tag] {
+            for s3 in [State::PendL, State::Tag, State::TagStart] {
+                for s4 in [State::Tag, State::PendL, State::TagStart] {
+                    let m = set_seq([b' ', b' ', b'l', b'='], [State::TagStart, s1, s2, s3, s4]);
+                    let got = parser_fails(&m);
+                    assert!(
+                        got.difference(&control).next().is_some(),
+                        "`;  l=` path [{s1:?}, {s2:?}, {s3:?}, {s4:?}] escaped parser constraints"
+                    );
+                }
+            }
+        }
     }
 }
 

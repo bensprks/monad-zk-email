@@ -137,36 +137,50 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
         type E<AB> = <AB as AirBuilder>::Expr;
         type X<AB> = <AB as ExtensionBuilder>::ExprEF;
         let main = builder.main();
-        let local: Vec<AB::Var> = main.current_slice().to_vec();
-        let next: Vec<AB::Var> = main.next_slice().to_vec();
+        let local = main.current_slice();
+        let next = main.next_slice();
         let l = |i: usize| -> E<AB> { local[i].into() };
         let n = |i: usize| -> E<AB> { next[i].into() };
-        let pv: Vec<E<AB>> = builder.public_values().iter().map(|&v| v.into()).collect();
-        let per: Vec<E<AB>> = builder
-            .periodic_values()
-            .iter()
-            .map(|&v| v.into())
-            .collect();
+        let pv_digests: [E<AB>; NUM_PUBLIC - public::OFF_COMMITMENT] = {
+            let p = builder.public_values();
+            core::array::from_fn(|i| p[public::OFF_COMMITMENT + i].into())
+        };
+        let pv = |i: usize| -> E<AB> { pv_digests[i - public::OFF_COMMITMENT].clone() };
+        let per: [E<AB>; NUM_PERIODIC] = {
+            let p = builder.periodic_values();
+            core::array::from_fn(|i| p[i].into())
+        };
         let p = |i: usize| per[i].clone();
         let e = |row: usize| p(one_hot(row));
-        let perm = builder.permutation();
-        let a: Vec<X<AB>> = perm.current_slice().iter().map(|&v| v.into()).collect();
-        let an: Vec<X<AB>> = perm.next_slice().iter().map(|&v| v.into()).collect();
-        let gamma: X<AB> = builder.permutation_randomness()[CH_GAMMA].into();
-        let beta: X<AB> = builder.permutation_randomness()[CH_BETA].into();
-        let cv: Vec<X<AB>> = builder
-            .permutation_values()
-            .iter()
-            .map(|v| v.clone().into())
-            .collect();
+        let (a, an): ([X<AB>; AUX_WIDTH], [X<AB>; AUX_WIDTH]) = {
+            let perm = builder.permutation();
+            let (cur, nxt) = (perm.current_slice(), perm.next_slice());
+            (
+                core::array::from_fn(|i| cur[i].into()),
+                core::array::from_fn(|i| nxt[i].into()),
+            )
+        };
+        let (gamma, beta): (X<AB>, X<AB>) = {
+            let ch = builder.permutation_randomness();
+            (ch[CH_GAMMA].into(), ch[CH_BETA].into())
+        };
+        let cv: [X<AB>; 3] = {
+            let v = builder.permutation_values();
+            core::array::from_fn(|i| v[i].clone().into())
+        };
         let x = |v: E<AB>| -> X<AB> { X::<AB>::from(v) };
         let c = |v: u32| -> E<AB> { E::<AB>::from_u32(v) };
         let one = E::<AB>::ONE;
 
-        let mut gp: Vec<X<AB>> = vec![X::<AB>::ONE, gamma.clone()];
-        for k in 2..=32 {
-            gp.push(gp[k - 1].clone() * gamma.clone());
-        }
+        let mut g_pow = X::<AB>::ONE;
+        let gp: [X<AB>; 33] = core::array::from_fn(|k| {
+            if k == 0 {
+                X::<AB>::ONE
+            } else {
+                g_pow = g_pow.clone() * gamma.clone();
+                g_pow.clone()
+            }
+        });
         let g64 = gp[32].clone() * gp[32].clone();
         let g128 = g64.clone() * g64.clone();
         let g187 = g128.clone() * gp[32].clone() * gp[24].clone() * gp[3].clone();
@@ -179,18 +193,22 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
         let all = chain.clone() + fk.clone();
         let bnd = e(BLOCK - 1);
         let tr = builder.is_transition();
-        let sign = |i: usize| l(X + i);
-        let signs =
-            |start: usize, len: usize| -> Vec<E<AB>> { (start..start + len).map(sign).collect() };
-        let bits = |start: usize, len: usize| bits_value(&signs(start, len), |b| c(1 << b));
+        let all_signs: [E<AB>; rsa_chip::SIGNS] = core::array::from_fn(|i| l(X + i));
+        let bits =
+            |start: usize, len: usize| bits_value(&all_signs[start..start + len], |b| c(1 << b));
         let bits_g = |start: usize, len: usize| -> X<AB> {
-            let s: Vec<X<AB>> = signs(start, len).into_iter().map(x).collect();
-            bits_value(&s, |b| gp[b].clone())
+            let half = X::<AB>::from_u32(0x3f80_0001);
+            all_signs[start..start + len]
+                .iter()
+                .enumerate()
+                .fold(X::<AB>::ZERO, |acc, (b, s)| {
+                    acc + gp[b].clone() * (X::<AB>::ONE - x(s.clone())) * half.clone()
+                })
         };
 
         // ---- booleanity pins (first, in `bool_pins` order) ---------------------------------------
         let cm_pin = l(CM);
-        for (col, gate) in bool_pins() {
+        for &(col, gate) in bool_pins() {
             let g = match gate {
                 Gate::All => one.clone(),
                 Gate::Chain => chain.clone(),
@@ -271,7 +289,7 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
             last: ps(chip::PER_LAST),
             on: Some(on),
         };
-        chip::eval(builder, &local, &next, &sels);
+        chip::eval(builder, local, next, &sels);
         builder.assert_zero(chain.clone() * (one.clone() - l(chip::ACT)));
         let iv = monad_pq_prover::sha256::IV;
         let iv_fifo = chip::iv_fifo();
@@ -292,9 +310,9 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
         for k in 0..8 {
             let col = public::digest_fifo_col(k);
             for (h, limb) in [(1, 2 * k), (0, 2 * k + 1)] {
-                let want = fs.clone() * pv[public::OFF_COMMAND + limb].clone()
-                    + fc.clone() * pv[public::OFF_COMMITMENT + limb].clone()
-                    + fnn.clone() * pv[public::OFF_NULLIFIER + limb].clone();
+                let want = fs.clone() * pv(public::OFF_COMMAND + limb)
+                    + fc.clone() * pv(public::OFF_COMMITMENT + limb)
+                    + fnn.clone() * pv(public::OFF_NULLIFIER + limb);
                 builder.assert_zero(brk.clone() * (l(col + h) - want));
             }
         }
@@ -403,25 +421,29 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
         let st = |s: State| l(STATE + s as usize);
         let nst = |s: State| n(STATE + s as usize);
         let ind = |k: usize| l(IND + k);
-        // Σ over classes in `set`, or 1 - Σ over the rest when that is shorter (classes are one-hot
-        // on byte rows).
-        let class_sum = |set: &[usize]| -> E<AB> {
-            if set.len() * 2 <= NUM_CLASSES {
-                set.iter().fold(E::<AB>::ZERO, |acc, &k| acc + ind(k))
+        // Σ over classes in `mask`, or 1 - Σ over the rest when that is shorter (classes are
+        // one-hot on byte rows).
+        let class_sum = |mask: u32| -> E<AB> {
+            if (mask.count_ones() as usize) * 2 <= NUM_CLASSES {
+                (0..NUM_CLASSES)
+                    .filter(|&k| (mask >> k) & 1 != 0)
+                    .fold(E::<AB>::ZERO, |acc, k| acc + ind(k))
             } else {
                 (0..NUM_CLASSES)
-                    .filter(|k| !set.contains(k))
+                    .filter(|&k| (mask >> k) & 1 == 0)
                     .fold(one.clone(), |acc, k| acc - ind(k))
             }
         };
         // Σ_s state_s * [class of the byte satisfies pred(s, class)].
         let over = |pred: &dyn Fn(State, usize) -> bool| -> E<AB> {
             ALL_STATES.iter().fold(E::<AB>::ZERO, |acc, &s| {
-                let set: Vec<usize> = (0..NUM_CLASSES).filter(|&k| pred(s, k)).collect();
-                if set.is_empty() {
+                let mask = (0..NUM_CLASSES)
+                    .filter(|&k| pred(s, k))
+                    .fold(0u32, |m, k| m | (1u32 << k));
+                if mask == 0 {
                     acc
                 } else {
-                    acc + st(s) * class_sum(&set)
+                    acc + st(s) * class_sum(mask)
                 }
             })
         };
@@ -542,7 +564,7 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
 
         // ---- RSA ---------------------------------------------------------------------------------
         let lr = l(LR);
-        let limbs = rsa_chip::limbs(&signs(0, rsa_chip::SIGNS));
+        let limbs = rsa_chip::limbs(&all_signs);
         let r = limbs.r.clone();
         let r_g = bits_g(11, 11);
         let (ev, evn) = (a[A_T].clone(), an[A_T].clone());
@@ -596,10 +618,11 @@ impl<AB: PermutationAirBuilder<F = F, EF = EF>> Air<AB> for DkimAir {
                     - bits_g(0, 32)),
         );
         builder.assert_zero_ext(x(km.clone() * e(DIGEST_ROW + 8)) * (rv - ev - g261));
-        builder
-            .assert_zero(km.clone() * dw.clone() * (chip::limb_of_signs(&signs(0, 16)) - l(REG)));
         builder.assert_zero(
-            km.clone() * dw.clone() * (chip::limb_of_signs(&signs(16, 16)) - l(REG + 1)),
+            km.clone() * dw.clone() * (chip::limb_of_signs(&all_signs[0..16]) - l(REG)),
+        );
+        builder.assert_zero(
+            km.clone() * dw.clone() * (chip::limb_of_signs(&all_signs[16..32]) - l(REG + 1)),
         );
         // Byte Horner of the digest words (most significant byte first), for the nullifier.
         let (dg, dgn) = (a[A_DG].clone(), an[A_DG].clone());

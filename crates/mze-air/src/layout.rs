@@ -126,16 +126,44 @@ pub enum Class {
     Lookup,
 }
 
+pub const NUM_BOOL_PINS: usize = 7 + 3 + NUM_CLASS_BITS + NUM_STATES;
+
 /// Explicit booleanity pins, in emission order.
-pub fn bool_pins() -> Vec<(usize, Gate)> {
-    let mut v: Vec<(usize, Gate)> = [FS, FH, FC, FN, KS, KQ, KM]
-        .iter()
-        .map(|&c| (c, Gate::All))
-        .collect();
-    v.extend([INM, P80, LASTB].iter().map(|&c| (c, Gate::Chain)));
-    v.extend((IND..IND + NUM_CLASS_BITS).map(|c| (c, Gate::Msg)));
-    v.extend((STATE..STATE + NUM_STATES).map(|c| (c, Gate::Header)));
-    v
+pub const BOOL_PINS: [(usize, Gate); NUM_BOOL_PINS] = {
+    let mut out = [(0, Gate::All); NUM_BOOL_PINS];
+    let mut k = 0;
+    let all = [FS, FH, FC, FN, KS, KQ, KM];
+    let mut i = 0;
+    while i < all.len() {
+        out[k] = (all[i], Gate::All);
+        k += 1;
+        i += 1;
+    }
+    let chain = [INM, P80, LASTB];
+    i = 0;
+    while i < chain.len() {
+        out[k] = (chain[i], Gate::Chain);
+        k += 1;
+        i += 1;
+    }
+    i = 0;
+    while i < NUM_CLASS_BITS {
+        out[k] = (IND + i, Gate::Msg);
+        k += 1;
+        i += 1;
+    }
+    i = 0;
+    while i < NUM_STATES {
+        out[k] = (STATE + i, Gate::Header);
+        k += 1;
+        i += 1;
+    }
+    out
+};
+
+/// Explicit booleanity pins, in emission order.
+pub fn bool_pins() -> &'static [(usize, Gate)] {
+    &BOOL_PINS
 }
 
 pub fn column_class(col: usize) -> Class {

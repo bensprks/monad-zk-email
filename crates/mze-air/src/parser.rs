@@ -93,10 +93,8 @@ pub enum State {
     BareLocal0,
     BareLocal,
     BareDomain,
-    /// DKIM-Signature value at a tag-spec start (after `:` or `;`).
+    /// DKIM-Signature value at a tag-spec start (after `:` or `;`, skipping any spaces).
     TagStart,
-    /// At a tag-spec start after its one optional space.
-    TagStartSp,
     /// After a tag-spec's first byte `d`, `s`, `c` or `l`.
     PendD,
     PendS,
@@ -110,7 +108,7 @@ pub enum State {
     ValC,
 }
 
-pub const NUM_STATES: usize = 23;
+pub const NUM_STATES: usize = 22;
 
 pub const ALL_STATES: [State; NUM_STATES] = [
     State::Name,
@@ -127,7 +125,6 @@ pub const ALL_STATES: [State; NUM_STATES] = [
     State::BareLocal,
     State::BareDomain,
     State::TagStart,
-    State::TagStartSp,
     State::PendD,
     State::PendS,
     State::PendC,
@@ -139,9 +136,8 @@ pub const ALL_STATES: [State; NUM_STATES] = [
 ];
 
 /// States of the `DKIM-Signature` field: the last field of `H` must end in one of them.
-pub const DKIM_STATES: [State; 10] = [
+pub const DKIM_STATES: [State; 9] = [
     State::TagStart,
-    State::TagStartSp,
     State::PendD,
     State::PendS,
     State::PendC,
@@ -338,11 +334,7 @@ pub fn step(s: State, c: usize) -> Option<Step> {
             _ => None,
         },
         TagStart => match c {
-            SP => Some(go(TagStartSp)),
-            _ => tag_start(c),
-        },
-        TagStartSp => match c {
-            SP => Some(go(Tag)),
+            SP => Some(go(TagStart)),
             _ => tag_start(c),
         },
         PendD => pending(c, PendD, ValD, 0),
