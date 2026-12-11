@@ -14,7 +14,7 @@ repository = "https://github.com/bensprks/monad-zk-email"
 # chip), stacked in that order.
 # Move back to an integration/v0.2.0 commit once those land there.
 # mze-dkim itself needs no field arithmetic since layout v2 (SHA-256 commitment and nullifier).
-monad-pq-prover = { git = "https://github.com/bensprks/monad-pq-zk", tag = "dkim-pin-c3f6a1f" }
+monad-pq-prover = { git = "https://github.com/bensprks/monad-pq-zk", tag = "dkim-pin-e373110" }
 p3-air = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 p3-field = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }
 p3-matrix = { git = "https://github.com/Plonky3/Plonky3", rev = "0d803737b681774186cd283b1fd2d8e493655c82" }

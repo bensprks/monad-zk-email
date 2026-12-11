@@ -8,7 +8,7 @@
   "lib/monad-pq-zk": {
     "branch": {
       "name": "integration/v0.2.0",
-      "rev": "c3f6a1f7278ef0303e6c640b3e8da44d4ec7e269"
+      "rev": "e373110bbc2679c941e9bfb20f4ac0ffa9a2fd76"
     }
   }
 }

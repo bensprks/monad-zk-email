@@ -41,9 +41,9 @@ cold account access).
 | account: leanSPHINCS check, real signature (standalone verifier, python_key0_0) | 5,828 | 249,980 | 249,980 | 105,317 | 95,575 |
 | account: leanSPHINCS check, real signature (standalone verifier, python_key0_1) | 5,828 | 249,980 | 249,980 | 105,355 | 95,613 |
 | LeanSphincs.verify alone (standalone, reference) | 5,860 | 250,300 | 250,300 | 85,475 |  |
-| deploy DkimEmail100Verifier (100-bit DKIM verifier) |  | 19,098,183 |  |  |  |
-| DkimEmail100Verifier.verify (end-to-end test email 0) | 127,140 | 8,622,334 | 4,831,440 |  |  |
-| DkimEmail100Verifier.verify (end-to-end test email 1) | 124,516 | 8,561,433 | 4,727,020 |  |  |
+| deploy DkimEmail100Verifier (100-bit DKIM verifier) |  | 19,137,338 |  |  |  |
+| DkimEmail100Verifier.verify (end-to-end test email 0) | 127,140 | 8,623,147 | 4,831,440 |  |  |
+| DkimEmail100Verifier.verify (end-to-end test email 1) | 124,516 | 8,562,246 | 4,727,020 |  |  |
 | registry: proposeKey (stores a new 2048-bit modulus) | 516 | 201,511 | 34,560 |  |  |
 | registry: activateKey (after timelock) | 36 | 60,775 | 22,440 |  |  |
 | registry: storeKey (account-chosen modulus) | 324 | 140,469 | 32,070 |  |  |
@@ -110,22 +110,22 @@ generation 13.2 ms, about 7.0 ms per signature.
 ## DKIM proof verification
 
 `DkimEmail100Verifier` (`crates/mze-air`, layout v2, 100 proven bits, built
-on `monad-pq-zk` tag `dkim-pin-c3f6a1f`) verifies one proof per call; the
+on `monad-pq-zk` tag `dkim-pin-e373110`) verifies one proof per call; the
 two `verify` rows in the table above are its proofs of `mze-dkim`'s two
 end-to-end test emails. Per FRI profile, the largest charged gas over 3
 independent proofs, measured the same way (Foundry 1.9.0, this repository's
 compiler settings), and native proving with `mze-prove --features parallel`
-on an Apple M3 Max (median of 3, peak RSS over all runs):
+on an Apple M3 Max (median of 3, peak RSS over all runs; timed on `dkim-pin-c3f6a1f`, whose proofs are byte-identical):
 
 | profile | proof | charged gas | proving, 16 threads | 1 thread | prover RSS |
 |---|---:|---:|---:|---:|---:|
-| 100-bit `lb7 q22 qp24` (production) | 118.1 KB | 8,622,334 | 2.31 s | 17.9 s | 0.34 GiB |
-| 100-bit `lb6 q26 qp23` | 130.4 KB | 9,240,566 | 1.06 s | 7.7 s | 0.34 GiB |
-| 100-bit `lb3 q52 qp23` | 200.6 KB | 12,970,465 | 0.44 s | 3.3 s | 0.28 GiB |
-| 126-bit (was 128) `lb7 q30` | 153.2 KB | 10,103,188 | 2.59 s | 21.0 s | 0.34 GiB |
-| 127-bit (was 128) `lb6 q38` | 179.4 KB | 11,362,400 | 0.94 s | 6.5 s | 0.34 GiB |
+| 100-bit `lb7 q22 qp24` (production) | 118.1 KB | 8,623,147 | 2.31 s | 17.9 s | 0.34 GiB |
+| 100-bit `lb6 q26 qp23` | 130.4 KB | 9,241,379 | 1.06 s | 7.7 s | 0.34 GiB |
+| 100-bit `lb3 q52 qp23` | 200.6 KB | 12,971,278 | 0.44 s | 3.3 s | 0.28 GiB |
+| 126-bit (was 128) `lb7 q30` | 153.2 KB | 10,104,001 | 2.59 s | 21.0 s | 0.34 GiB |
+| 127-bit (was 128) `lb6 q38` | 179.4 KB | 11,363,213 | 0.94 s | 6.5 s | 0.34 GiB |
 
-- **Runtime** 87,243 bytes for every profile, under Monad's 128 KiB limit.
+- **Runtime** 87,427 bytes for every profile, under Monad's 128 KiB limit.
   Deploying the production verifier costs 19.1M charged gas, once.
 - **Former 128-bit rows.** Their STARK terms reach 128 bits, but the
   challenge phase, charged over the list-decoding list, limits them to 126
