@@ -6,7 +6,7 @@ import {IAccount, PackedUserOperation} from "openzeppelin/interfaces/IERC4337.so
 
 /// @notice What a recovery module needs from the account it recovers.
 interface IRecoverableAccount {
-    /// @notice The current key commitment, `keccak256(P || root)`; zero before the first key.
+    /// @notice The current key commitment (`HashSigAccount.keyOf`); zero before the first key.
     function signerKey() external view returns (bytes32);
 
     function recoveryModule() external view returns (address);

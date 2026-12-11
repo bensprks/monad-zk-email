@@ -13,6 +13,7 @@ import {Execution} from "openzeppelin/interfaces/draft-IERC7579.sol";
 import {MockEntryPoint} from "./mocks/MockEntryPoint.sol";
 import {Base} from "./Base.t.sol";
 import {MockSig} from "./lib/MockSig.sol";
+import {MockErc7913Verifier} from "./mocks/MockErc7913Verifier.sol";
 
 contract HashSigAccountTest is Base {
     bytes32 internal ownerKey;
@@ -146,7 +147,7 @@ contract HashSigAccountTest is Base {
         PackedUserOperation memory op = _op(_transfer(address(0xB0B), 1 wei), ownerKey);
         bytes32 h = opHash(op);
         bytes memory sig = op.signature;
-        assertEq(sig.length, 5682);
+        assertEq(sig.length, 5704);
         op.signature = bytes.concat(sig, hex"00");
         vm.prank(address(entryPoint));
         assertEq(account.validateUserOp(op, h, 0), 1);
@@ -168,7 +169,100 @@ contract HashSigAccountTest is Base {
         assertEq(account.signerKey(), ownerKey);
         // With no verifier given, the implementation verifies with its inherited `LeanSphincs`.
         HashSigAccount impl = new HashSigAccount(IEntryPoint(address(entryPoint)), address(0));
-        assertEq(impl.verifier(), address(impl));
+        assertEq(impl.leanSphincs(), address(impl));
+    }
+
+    // ---------------------------------------------------------------- other signature schemes
+
+    /// The account moves to a key under an ERC-7913 verifier with an ordinary `setSigner`; then that
+    /// verifier's signatures validate and the old key's do not.
+    function test_MovesToAnErc7913Verifier() public {
+        MockErc7913Verifier v = new MockErc7913Verifier();
+        bytes memory pk = hex"0123456789";
+        bytes32 key = account.keyOf(address(v), pk);
+        assertEq(key, keccak256(abi.encode(address(v), keccak256(pk))));
+        exec(account, ownerKey, address(account), abi.encodeCall(HashSigAccount.setSigner, (key)));
+        assertEq(account.signerKey(), key);
+
+        PackedUserOperation memory op = buildOp(account, _transfer(address(0xB0B), 1 wei));
+        bytes32 h = opHash(op);
+        op.signature = v.sign(address(v), pk, h);
+        entryPoint.handleOp(op);
+        assertEq(address(0xB0B).balance, 1 wei);
+
+        vm.startPrank(address(entryPoint));
+        // The old key; the same signature under another hash; under another verifier address.
+        op.signature = sign(ownerKey, h);
+        assertEq(account.validateUserOp(op, h, 0), 1);
+        op.signature = v.sign(address(v), pk, h ^ bytes32(uint256(1)));
+        assertEq(account.validateUserOp(op, h, 0), 1);
+        MockErc7913Verifier other = new MockErc7913Verifier();
+        op.signature = other.sign(address(other), pk, h);
+        assertEq(account.validateUserOp(op, h, 0), 1);
+        // Framed as the built-in scheme.
+        op.signature = abi.encodePacked(bytes20(0), uint16(pk.length), pk, keccak256(abi.encode(pk, h)));
+        assertEq(account.validateUserOp(op, h, 0), 1);
+        // A key length running past the end.
+        op.signature = v.sign(address(v), pk, h);
+        op.signature[21] = 0xff;
+        assertEq(account.validateUserOp(op, h, 0), 1);
+        vm.stopPrank();
+    }
+
+    /// A key that names a verifier with no code, or an empty key, never validates; nor does a
+    /// built-in "key" whose 64 bytes are another form's preimage.
+    function test_MalformedErc7913KeysRefused() public {
+        MockErc7913Verifier v = new MockErc7913Verifier();
+        PackedUserOperation memory op = buildOp(account, _transfer(address(0xB0B), 1 wei));
+        bytes32 h = opHash(op);
+
+        address nobody = address(0xDEAD);
+        bytes memory pk = hex"0123456789";
+        _setKey(account.keyOf(nobody, pk));
+        op.signature = v.sign(nobody, pk, h);
+        vm.prank(address(entryPoint));
+        assertEq(account.validateUserOp(op, h, 0), 1);
+
+        _setKey(account.keyOf(address(v), ""));
+        op.signature = v.sign(address(v), "", h);
+        vm.prank(address(entryPoint));
+        assertEq(account.validateUserOp(op, h, 0), 1);
+
+        // keyOf(0, abi.encode(v, keccak256(pk))) == keyOf(v, pk), but the built-in scheme takes only
+        // 36-byte keys.
+        _setKey(account.keyOf(address(v), pk));
+        bytes memory preimage = abi.encode(address(v), keccak256(pk));
+        assertEq(account.keyOf(address(0), preimage), account.signerKey());
+        op.signature = abi.encodePacked(bytes20(0), uint16(64), preimage, new bytes(5646));
+        vm.prank(address(entryPoint));
+        assertEq(account.validateUserOp(op, h, 0), 1);
+    }
+
+    /// Email recovery installs a key under another scheme as it would any key.
+    function test_EmailRecoveryCanSwitchScheme() public {
+        MockErc7913Verifier v = new MockErc7913Verifier();
+        bytes memory pk = hex"abcdef";
+        bytes32 key = account.keyOf(address(v), pk);
+        submit(email(account, key));
+        vm.warp(vm.getBlockTimestamp() + RECOVERY_DELAY);
+        module.execute(address(account));
+        assertEq(account.signerKey(), key);
+        PackedUserOperation memory op = buildOp(account, _transfer(address(0xB0B), 1 wei));
+        op.signature = v.sign(address(v), pk, opHash(op));
+        entryPoint.handleOp(op);
+        assertEq(address(0xB0B).balance, 1 wei);
+    }
+
+    /// The account accepts NFTs sent with `safeTransferFrom`.
+    function test_AcceptsSafeTransfers() public {
+        assertEq(account.onERC721Received(address(0), address(0), 0, ""), bytes4(0x150b7a02));
+        assertEq(account.onERC1155Received(address(0), address(0), 0, 0, ""), bytes4(0xf23a6e61));
+        assertTrue(account.supportsInterface(0x4e2312e0)); // IERC1155Receiver
+    }
+
+    function _setKey(bytes32 key) internal {
+        vm.prank(address(account));
+        account.setSigner(key);
     }
 
     // ---------------------------------------------------------------- ERC-1271 (ERC-7739)

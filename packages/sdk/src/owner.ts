@@ -4,8 +4,11 @@
  *
  *   user operation callData   execute(BATCH_MODE, abi.encode(Execution[]))         encodeExecute
  *   personal-sign hash        sign personalSignDigest(account, hash)                accountSignature
- *   EIP-712 hash of an app    sign typedDataSignDigest(account, app, contents, type)
+ *   EIP-712 hash of an app    sign typedDataSignDigest(account, app, contents, types, name)
  *                             then encodeTypedDataSignature(...)
+ *
+ * A call to `address(0)` is a call to the account itself (OpenZeppelin's ERC-7821), so it can run
+ * `setSigner`: never show or build `address(0)` as a burn or no-op target.
  *
  * Both ERC-1271 digests are EIP-712 hashes under the account's own domain, so a signature for one
  * account is refused by any other with the same key, and is never a valid user operation signature.
@@ -32,7 +35,10 @@ const addressWord = (a: Hex): Uint8Array => {
   w.set(hexBytes(a, 20), 12);
   return w;
 };
-const bytesOf = (h: Hex): Uint8Array => (h === "0x" ? new Uint8Array() : hexBytes(h, (h.length - 2) / 2));
+const bytesOf = (h: Hex): Uint8Array => {
+  if ((h.length - 2) % 2 !== 0) throw new Error("hex string has an odd number of digits");
+  return h === "0x" ? new Uint8Array() : hexBytes(h, (h.length - 2) / 2);
+};
 const pad32 = (b: Uint8Array): Uint8Array => {
   const out = new Uint8Array(Math.ceil(b.length / 32) * 32);
   out.set(b);
@@ -75,8 +81,13 @@ export function encodeExecute(calls: readonly Call[]): Hex {
   return toHex(concat([selector, hexBytes(BATCH_MODE, 32), word(0x40n), word(BigInt(data.length)), pad32(data)]));
 }
 
-/** The call that makes `newSignerKey` the account's key (`setSigner(bytes32)`, to itself). */
+/**
+ * The call that makes `newSignerKey` the account's key (`setSigner(bytes32)`, to itself). Ejecting
+ * from the passkey is this call with a key that does not come from the passkey; moving to another
+ * signature scheme is this call with `externalSignerKey(verifier, publicKey)`.
+ */
 export function setSignerCall(account: Hex, newSignerKey: Hex): Call {
+  if (/^0x0{64}$/.test(newSignerKey)) throw new Error("the account refuses a zero key");
   const selector = keccak256(utf8("setSigner(bytes32)")).subarray(0, 4);
   return { target: account, value: 0n, data: toHex(concat([selector, hexBytes(newSignerKey, 32)])) };
 }
@@ -113,24 +124,42 @@ export function personalSignDigest(account: Domain, hash: Hex): Hex {
   return typedDataHash(domainSeparator(account), keccakHex(concat([typehash, hexBytes(hash, 32)])));
 }
 
-function contentsName(contentsType: string): string {
-  const name = contentsType.slice(0, contentsType.indexOf("("));
-  if (!name || !contentsType.endsWith(")") || /[ ,)\0]/.test(name)) {
-    throw new Error("contents type must be `Name(...)...`");
-  }
-  return name;
+/**
+ * The ERC-7739 contents descriptor for the struct `contentsName` whose EIP-712 types, sorted by name
+ * as `TypedDataSign` encodes them, are `contentsType`: `contentsType` itself (implicit mode) when it
+ * starts with `contentsName(`, otherwise `contentsType || contentsName` (explicit mode), as
+ * OpenZeppelin's `ERC7739Utils.decodeContentsDescr` reads them. Throws on a name that is empty or
+ * holds `(`, `)`, `,`, a space or a zero byte, and on a type that does not end with `)` or does not
+ * define the name.
+ */
+export function contentsDescriptor(contentsType: string, contentsName: string): string {
+  const badName = contentsName.length === 0 || /[ ,()\0]/.test(contentsName);
+  const implicit = contentsType.startsWith(`${contentsName}(`);
+  const defines = implicit || contentsType.includes(`)${contentsName}(`);
+  if (badName || !contentsType.endsWith(")") || !defines) throw new Error("invalid ERC-7739 contents type or name");
+  const descr = implicit ? contentsType : contentsType + contentsName;
+  if (utf8(descr).length > 0xffff) throw new Error("contents type too long");
+  return descr;
 }
 
 /**
  * What the key signs so that `isValidSignature(typedDataHash(appSeparator, contentsHash), sig)` holds:
- * ERC-7739 `TypedDataSign` nesting the app's struct and the account's domain. `contentsType` is the
- * app struct's full EIP-712 type, for example `Grant(address grantee,bytes32 scope,uint64 expiry)`.
+ * ERC-7739 `TypedDataSign` nesting the app's struct and the account's domain. `contentsName` is the
+ * app's struct, for example `Grant`, and `contentsType` every type it uses sorted by name, for example
+ * `Action(address target)Grant(Action action,uint64 expiry)` (for a struct with no nested structs, its
+ * own type).
  */
-export function typedDataSignDigest(account: Domain, appSeparator: Hex, contentsHash: Hex, contentsType: string): Hex {
-  const name = contentsName(contentsType);
+export function typedDataSignDigest(
+  account: Domain,
+  appSeparator: Hex,
+  contentsHash: Hex,
+  contentsType: string,
+  contentsName: string,
+): Hex {
+  contentsDescriptor(contentsType, contentsName);
   const typehash = keccak256(
     utf8(
-      `TypedDataSign(${name} contents,string name,string version,uint256 chainId,address verifyingContract,bytes32 salt)${contentsType}`,
+      `TypedDataSign(${contentsName} contents,string name,string version,uint256 chainId,address verifyingContract,bytes32 salt)${contentsType}`,
     ),
   );
   const structHash = keccakHex(
@@ -141,17 +170,16 @@ export function typedDataSignDigest(account: Domain, appSeparator: Hex, contents
 
 /**
  * The ERC-1271 signature from the account signature of `typedDataSignDigest(...)`:
- * `accountSignature || appSeparator || contentsHash || contentsType || uint16(length)`.
+ * `accountSignature || appSeparator || contentsHash || descriptor || uint16(length)`.
  */
 export function encodeTypedDataSignature(
   accountSignature: Hex,
   appSeparator: Hex,
   contentsHash: Hex,
   contentsType: string,
+  contentsName: string,
 ): Hex {
-  contentsName(contentsType);
-  const descr = utf8(contentsType);
-  if (descr.length > 0xffff) throw new Error("contents type too long");
+  const descr = utf8(contentsDescriptor(contentsType, contentsName));
   return toHex(
     concat([
       bytesOf(accountSignature),

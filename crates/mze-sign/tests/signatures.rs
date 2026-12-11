@@ -58,8 +58,9 @@ fn user_op_framing() {
     let key = SigningKey::from_seed(&[9; 32], Profile::Standard);
     let sig = sign_user_op(&key, &h).expect("sign");
     assert_eq!(sig.len(), ACCOUNT_SIGNATURE_LEN);
-    assert_eq!(sig[..36], key.verifying_key().to_bytes());
-    let lean: [u8; 5646] = sig[36..].try_into().expect("length");
+    assert_eq!(sig[..22], [&[0u8; 20][..], &[0, 36]].concat()[..]);
+    assert_eq!(sig[22..58], key.verifying_key().to_bytes());
+    let lean: [u8; 5646] = sig[58..].try_into().expect("length");
     assert!(key.verifying_key().verify(&m, &lean).is_ok());
 }
 

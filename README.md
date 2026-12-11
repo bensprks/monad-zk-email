@@ -16,7 +16,8 @@ chain never sees your address.
 |---|---|
 | **Post-quantum key** | The account signs with leanSPHINCS over Keccak-256. A signature takes ~8 ms in a browser. The scheme is stateless, so the same seed is safe on every device. |
 | **Key from a passkey** | With [Mera](https://github.com/category-labs/mera), your passkey gives the account's key in the browser, on every device the passkey syncs to. You can export the secret behind it, or move the account to a key outside the passkey. |
-| **Standard smart account** | Built on [OpenZeppelin](https://github.com/OpenZeppelin/openzeppelin-contracts)'s account contracts: ERC-4337 transactions, ERC-1271 signatures (through ERC-7739) and batched calls (ERC-7821). Other contracts can check its signatures, so it can own, for example, a Lens Account, and an app can pay its gas. |
+| **Swap the signature scheme** | The account stores one hash that names both the signature scheme and the key. A transaction, or an email recovery, can move it to another scheme behind an ERC-7913 verifier, with no new deployment. |
+| **Standard smart account** | Built on [OpenZeppelin](https://github.com/OpenZeppelin/openzeppelin-contracts)'s account contracts: ERC-4337 transactions, ERC-1271 signatures (through ERC-7739) and batched calls (ERC-7821), tested under the reference EntryPoint v0.9. Other contracts can check its signatures, so it can own, for example, a Lens Account or NFTs, and an app can pay its gas. |
 | **Set up or recover by email** | Send one email with a Subject line your wallet writes. No guardians to appoint. |
 | **Email can't take over** | An email only starts a key change. It waits 1–90 days (your choice), and your current key can veto it at any time before then. |
 | **Your address stays private** | The chain stores a salted hash of your address. The proof shows the email came from it without revealing it, and each email works once. |
@@ -49,13 +50,13 @@ Details are in [gas and timings](docs/gas.md).
 | Sign a transaction in a browser | **6.9–8.4 ms**; key generation 54 ms |
 | Prove an email in desktop Chrome | **5.6–5.9 s** on 16 Web Workers; up to 334 MiB |
 | Send a transaction (user operation, transfer) | **258k gas** |
-| Signature check by another contract (ERC-1271) | 108–112k gas, plus the signature's calldata |
+| Signature check by another contract (ERC-1271) | 109–113k gas, plus the signature's calldata |
 | Create an account | 193k gas |
 | Request an enrolment or recovery by email | 8.24–8.30M gas |
 | Execute it after the delay | 123k gas (recovery), 141k (enrolment) |
-| Veto | 266k gas |
+| Veto | 267k gas |
 | Email proof size | 113–115 KB |
-| Signature size | 5,682 bytes |
+| Signature size | 5,704 bytes |
 
 **Limits**
 
@@ -67,7 +68,7 @@ Details are in [gas and timings](docs/gas.md).
 | Email headers | Subject and signed headers up to 40 SHA-256 blocks (2,295 B of headers with the standard Subject) |
 | DKIM | `rsa-sha256` with relaxed header canonicalization; no `l=` |
 | From address | up to 120 bytes |
-| Passkey | losing it loses its keys, unless you exported the secret, moved to another key, or set up email recovery |
+| Passkey | losing it loses its keys, unless you exported the secret, moved to another key, or set up email recovery. Keys are tied to the wallet's site: a wallet on another domain derives different ones |
 | Salt | recovery needs the 32-byte salt chosen at creation, so keep it apart from the key |
 | Mobile | not tested |
 
@@ -77,7 +78,7 @@ Details are in [gas and timings](docs/gas.md).
 |---|---|---|
 | **Mera** | Turns your passkey into a 32-byte secret, in the browser. | `packages/sdk` |
 | **leanSPHINCS** | Turns that secret into the account's key, and signs 32-byte hashes with it. | `crates/mze-sign`, `ethereum/lean-sphincs` |
-| **Smart account** | Holds the key's hash and checks signatures: transactions (ERC-4337), checks by other contracts (ERC-1271), key changes from email recovery. | `HashSigAccount` (OpenZeppelin) |
+| **Smart account** | Holds one hash of the signature scheme and key, and checks signatures: transactions (ERC-4337), checks by other contracts (ERC-1271), key changes from email recovery. | `HashSigAccount` (OpenZeppelin) |
 
 ```mermaid
 flowchart LR
@@ -90,6 +91,7 @@ flowchart LR
         entry --> account["HashSigAccount<br/>OpenZeppelin Account"]
         app -->|"isValidSignature (ERC-1271)"| account
         account -->|"checks with"| verifier["LeanSphincs<br/>(inherited, unchanged)"]
+        account -.->|"or, after a scheme change"| other["ERC-7913 verifier"]
         module["EmailRecoveryModule"] -->|"new key, after the delay"| account
         module -->|"STARK proof"| dkim["DkimEmail100Verifier"]
         module -->|"DKIM key"| registry["DkimKeyRegistry"]
@@ -131,7 +133,7 @@ Built on [`monad-pq-zk`](https://github.com/bensprks/monad-pq-zk) for the STARK 
 
 | | |
 |---|---|
-| **End to end** | Recovery with real proofs, real signatures and DKIM-signed test emails, plus a veto, a replay, stale and revoked keys, and expiry. |
+| **End to end** | Recovery with real proofs, real signatures and DKIM-signed test emails, plus a veto, a replay, stale and revoked keys, and expiry. The account under the reference EntryPoint v0.9: creation from `initCode`, a paymaster, nonces. |
 | **Differential** | Circuit against `mze-dkim` on a seeded email corpus; `mze-sign` against upstream's Python signer, byte for byte. |
 | **Mutation** | Every byte of every signature section, every proof section, every public input, and wrong lengths are rejected. |
 | **Formal and fuzzing** | Halmos proofs of the on-chain encoders; an invariant that a fresh email can always recover the account. |

@@ -7,49 +7,59 @@ import {IERC7913SignatureVerifier} from "openzeppelin/interfaces/IERC7913.sol";
 
 import {LeanSphincsVerifier} from "../src/LeanSphincsVerifier.sol";
 import {LeanSphincsVectors} from "./lib/LeanSphincsVectors.sol";
-import {LeanSphincsVerifierHarness} from "./lib/LeanSphincsVerifierHarness.sol";
+import {AccountSignatureHarness} from "./lib/AccountSignatureHarness.sol";
 
-/// @notice `LeanSphincsVerifier` on upstream's Python-signed vectors and the Rust signer's signatures.
-contract LeanSphincsVerifierTest is Test {
+/// @notice The account's signature check (built-in scheme) on upstream's Python-signed vectors, and
+///         `LeanSphincsVerifier` on the Rust signer's signatures.
+contract SignaturesTest is Test {
     using LeanSphincsVectors for LeanSphincsVectors.Vector;
 
-    LeanSphincsVerifierHarness internal h;
+    AccountSignatureHarness internal h;
 
     function setUp() public {
-        h = new LeanSphincsVerifierHarness();
+        h = new AccountSignatureHarness();
     }
 
-    /// The ERC-7913 entry point on the Rust signer's signatures of 32-byte hashes.
+    /// The ERC-7913 verifier on the Rust signer's signatures of 32-byte hashes: key `P || root`,
+    /// signature the bare leanSPHINCS signature.
     function test_Erc7913VerifyOnRustSignatures() public {
         string memory json = vm.readFile("test/fixtures/lean-sphincs-userops.json");
-        bytes memory key = abi.encodePacked(keccak256(vm.parseJsonBytes(json, ".publicKey")));
+        bytes memory key = vm.parseJsonBytes(json, ".publicKey");
         LeanSphincsVerifier v = new LeanSphincsVerifier();
         for (uint256 i = 0; i < 3; ++i) {
             string memory entry = string.concat(".signatures[", vm.toString(i), "]");
             bytes32 hash = vm.parseJsonBytes32(json, string.concat(entry, ".userOpHash"));
-            bytes memory sig = vm.parseJsonBytes(json, string.concat(entry, ".signature"));
+            bytes memory sig = _from(vm.parseJsonBytes(json, string.concat(entry, ".signature")), 58);
             assertEq(v.verify(key, hash, sig), IERC7913SignatureVerifier.verify.selector);
             assertEq(v.verify(key, hash ^ bytes32(uint256(1)), sig), bytes4(0xffffffff));
             assertEq(v.verify(bytes.concat(key, hex"00"), hash, sig), bytes4(0xffffffff));
-            assertEq(v.verify(abi.encodePacked(keccak256("other")), hash, sig), bytes4(0xffffffff));
+            assertEq(v.verify(abi.encodePacked(keccak256("other"), bytes4(0)), hash, sig), bytes4(0xffffffff));
+            assertEq(v.verify(key, hash, bytes.concat(sig, hex"00")), bytes4(0xffffffff));
         }
     }
 
-    /// The Python reference signer's signatures verify through `LeanSphincsVerifier`'s
-    /// packing; another message or another key is refused.
+    function _from(bytes memory b, uint256 start) internal pure returns (bytes memory out) {
+        out = new bytes(b.length - start);
+        for (uint256 i = 0; i < out.length; ++i) {
+            out[i] = b[start + i];
+        }
+    }
+
+    /// The Python reference signer's signatures verify through the account's framing; another
+    /// message or another key is refused.
     function test_UpstreamVectorsVerify() public {
         LeanSphincs standalone = new LeanSphincs();
         for (uint256 i = 0; i < LeanSphincsVectors.COUNT; ++i) {
             LeanSphincsVectors.Vector memory v = LeanSphincsVectors.load(i);
             bytes memory sig = v.accountSignature();
-            bytes memory key = abi.encodePacked(v.key());
+            bytes32 key = v.key();
             assertTrue(standalone.verify(v.P, v.root, v.m0, v.m1, v.sig));
-            assertTrue(h.verifyMessage(key, v.m0, v.m1, sig));
-            assertFalse(h.verifyMessage(key, v.m0 ^ bytes32(uint256(1)), v.m1, sig));
-            assertFalse(h.verifyMessage(key, v.m0, v.m1 ^ bytes32(uint256(1) << 224), sig));
+            assertTrue(h.check(key, v.m0, v.m1, sig));
+            assertFalse(h.check(key, v.m0 ^ bytes32(uint256(1)), v.m1, sig));
+            assertFalse(h.check(key, v.m0, v.m1 ^ bytes32(uint256(1) << 224), sig));
             // Vectors 0, 1 and 2, 3 are two keys: a signature by one key is refused by the other.
             LeanSphincsVectors.Vector memory w = LeanSphincsVectors.load(i ^ 2);
-            assertFalse(h.verifyMessage(key, w.m0, w.m1, w.accountSignature()));
+            assertFalse(h.check(key, w.m0, w.m1, w.accountSignature()));
         }
     }
 
@@ -57,9 +67,9 @@ contract LeanSphincsVerifierTest is Test {
     /// the message; the length one byte shorter and one longer: each is refused.
     function test_StructuredMutationsRejected() public view {
         LeanSphincsVectors.Vector memory v = LeanSphincsVectors.load(0);
-        bytes memory key = abi.encodePacked(v.key());
+        bytes32 key = v.key();
         bytes memory sig = v.accountSignature();
-        assertTrue(h.verifyMessage(key, v.m0, v.m1, sig));
+        assertTrue(h.check(key, v.m0, v.m1, sig));
 
         (string[] memory names, uint256[] memory starts) = _sections();
         uint256 flips;
@@ -68,36 +78,41 @@ contract LeanSphincsVerifierTest is Test {
             for (uint256 i = starts[s]; i < end; ++i) {
                 bytes1 bit = bytes1(uint8(1 << (i % 8)));
                 sig[i] ^= bit;
-                if (h.verifyMessage(key, v.m0, v.m1, sig)) revert(string.concat("accepted: ", names[s]));
+                if (h.check(key, v.m0, v.m1, sig)) revert(string.concat("accepted: ", names[s]));
                 sig[i] ^= bit;
                 ++flips;
             }
         }
-        assertEq(flips, 5682);
+        assertEq(flips, 5704);
         for (uint256 i = 0; i < 256; ++i) {
-            assertFalse(h.verifyMessage(key, v.m0 ^ bytes32(uint256(1) << i), v.m1, sig));
+            assertFalse(h.check(key, v.m0 ^ bytes32(uint256(1) << i), v.m1, sig));
         }
         for (uint256 i = 224; i < 256; ++i) {
-            assertFalse(h.verifyMessage(key, v.m0, v.m1 ^ bytes32(uint256(1) << i), sig));
+            assertFalse(h.check(key, v.m0, v.m1 ^ bytes32(uint256(1) << i), sig));
         }
-        assertFalse(h.verifyMessage(key, v.m0, v.m1, bytes.concat(sig, hex"00")));
+        assertFalse(h.check(key, v.m0, v.m1, bytes.concat(sig, hex"00")));
         bytes memory shorter = bytes.concat(sig);
         assembly ("memory-safe") {
             mstore(shorter, sub(mload(shorter), 1))
         }
-        assertFalse(h.verifyMessage(key, v.m0, v.m1, shorter));
-        assertTrue(h.verifyMessage(key, v.m0, v.m1, sig));
+        assertFalse(h.check(key, v.m0, v.m1, shorter));
+        assertTrue(h.check(key, v.m0, v.m1, sig));
     }
 
-    /// The sections of `P || root || sig`: the public key; R; 16 FORS trees of a secret and ten path
+    /// The sections of the account signature `verifier || keyLength || P || root || sig`: the scheme
+    /// and key length; the public key; R; 16 FORS trees of a secret and ten path
     /// nodes; three hypertree layers (bottom first, heights 5, 5, 18) of a counter, 36 WOTS chains and
     /// a path.
     function _sections() internal pure returns (string[] memory names, uint256[] memory starts) {
-        uint256 n = 3 + 16 * 11 + 3 + 3 * 36 + (5 + 5 + 18);
+        uint256 n = 5 + 16 * 11 + 3 + 3 * 36 + (5 + 5 + 18);
         names = new string[](n);
         starts = new uint256[](n);
         uint256 k;
         uint256 offset;
+        k = _section(names, starts, k, "verifier", offset);
+        offset += 20;
+        k = _section(names, starts, k, "key length", offset);
+        offset += 2;
         k = _section(names, starts, k, "P", offset);
         offset += 18;
         k = _section(names, starts, k, "root", offset);
@@ -131,11 +146,11 @@ contract LeanSphincsVerifierTest is Test {
             }
         }
         assertEq(k, n);
-        assertEq(offset, 5682);
+        assertEq(offset, 5704);
         // The counters sit where upstream's tests put them: 3186, 3928 and 4670 bytes into `sig`.
-        assertEq(counters[0], 36 + 3186);
-        assertEq(counters[1], 36 + 3928);
-        assertEq(counters[2], 36 + 4670);
+        assertEq(counters[0], 58 + 3186);
+        assertEq(counters[1], 58 + 3928);
+        assertEq(counters[2], 58 + 4670);
     }
 
     function _section(

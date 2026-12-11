@@ -10,6 +10,7 @@ export {
 export {
   ACCOUNT_SIGNATURE_BYTES,
   encodeAccountSignature,
+  externalSignerKey,
   keccak256,
   LEAN_SIGNATURE_BYTES,
   MESSAGE_BYTES,
@@ -21,6 +22,7 @@ export {
   accountDomain,
   BATCH_MODE,
   type Call,
+  contentsDescriptor,
   type Domain,
   domainSeparator,
   encodeCalls,

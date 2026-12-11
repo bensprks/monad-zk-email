@@ -33,6 +33,7 @@ export interface Statement {
 }
 
 export function hexBytes(h: Hex, n: number): Uint8Array {
+  if (!Number.isInteger(n) || n < 0) throw new Error(`invalid byte length ${n}`);
   if (!new RegExp(`^0x[0-9a-fA-F]{${2 * n}}$`).test(h)) throw new Error(`expected ${n} bytes`);
   return Uint8Array.from({ length: n }, (_, i) => parseInt(h.slice(2 + 2 * i, 4 + 2 * i), 16));
 }

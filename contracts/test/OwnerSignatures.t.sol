@@ -15,7 +15,8 @@ import {MockEntryPoint} from "./mocks/MockEntryPoint.sol";
 /// @notice The account as an owner of other contracts, with real leanSPHINCS signatures from keys
 ///         derived from a (test-only) passkey PRF output by the Rust signer
 ///         (`crates/mze-sign/tests/owner.rs`): ERC-1271 through ERC-7739 for an app's EIP-712 struct
-///         and for a personal-sign message, and ERC-7821 user operations that rotate the key.
+///         (flat and nested) and for a personal-sign message, and ERC-7821 user operations that rotate the
+///         key and move the account to an ERC-7913 verifier.
 /// @dev The signatures bind the account's address, so the account is placed at the fixture's address
 ///      as the factory's ERC-1167 clone of the implementation, as in `EndToEndDkim.t.sol`.
 contract OwnerSignaturesTest is Test {
@@ -55,9 +56,9 @@ contract OwnerSignaturesTest is Test {
         assertEq(account.isValidSignature(hash, sig), MAGIC);
         // Another digest, or the bare inner signature, is refused.
         assertEq(account.isValidSignature(hash ^ bytes32(uint256(1)), sig), INVALID);
-        assertEq(account.isValidSignature(hash, _slice(sig, 0, 5682)), INVALID);
+        assertEq(account.isValidSignature(hash, _slice(sig, 0, 5704)), INVALID);
         // A byte changed anywhere: the leanSPHINCS signature, the separator, the contents or the type.
-        uint256[5] memory offsets = [uint256(100), 5682 + 3, 5682 + 32 + 3, 5682 + 64 + 3, sig.length - 1];
+        uint256[5] memory offsets = [uint256(100), 5704 + 3, 5704 + 32 + 3, 5704 + 64 + 3, sig.length - 1];
         for (uint256 i = 0; i < offsets.length; ++i) {
             bytes memory bad = bytes.concat(sig);
             bad[offsets[i]] ^= 0x01;
@@ -106,8 +107,62 @@ contract OwnerSignaturesTest is Test {
         assertEq(account.isValidSignature(_grantHash(), json.readBytes(".typedData.signature")), INVALID);
     }
 
-    function _grantHash() private view returns (bytes32) {
-        bytes32 appSeparator = keccak256(
+    /// A struct that uses another struct: its ERC-7739 contents type lists every type sorted by name, so
+    /// `Action` comes first and the descriptor names `Permit` explicitly.
+    function test_NestedTypedDataSignature() public view {
+        string memory contentsType = json.readString(".nestedTypedData.contentsType");
+        string memory contentsName = json.readString(".nestedTypedData.contentsName");
+        assertEq(json.readString(".nestedTypedData.descriptor"), string.concat(contentsType, contentsName));
+        bytes32 actionHash = keccak256(
+            abi.encode(
+                keccak256("Action(address target,bytes32 scope)"),
+                json.readAddress(".nestedTypedData.target"),
+                json.readBytes32(".typedData.scope")
+            )
+        );
+        bytes32 permitHash = keccak256(
+            abi.encode(
+                keccak256(bytes(json.readString(".nestedTypedData.appType"))),
+                actionHash,
+                uint64(json.readUint(".typedData.expiry"))
+            )
+        );
+        assertEq(permitHash, json.readBytes32(".nestedTypedData.contentsHash"));
+        bytes32 hash = MessageHashUtils.toTypedDataHash(_appSeparator(), permitHash);
+        assertEq(hash, json.readBytes32(".nestedTypedData.hash"));
+
+        bytes memory sig = json.readBytes(".nestedTypedData.signature");
+        assertEq(account.isValidSignature(hash, sig), MAGIC);
+        assertEq(account.isValidSignature(hash ^ bytes32(uint256(1)), sig), INVALID);
+        // The same signature with an implicit-mode descriptor (the name dropped) is refused.
+        bytes memory implicit =
+            abi.encodePacked(_slice(sig, 0, 5704 + 64), contentsType, uint16(bytes(contentsType).length));
+        assertEq(account.isValidSignature(hash, implicit), INVALID);
+    }
+
+    /// Key 1 moves the account to key 2 under an ERC-7913 verifier (the leanSPHINCS one, deployed
+    /// on its own); key 2 then signs through it, and the same key framed as the built-in scheme is refused.
+    function test_MoveToVerifier() public {
+        address verifier = json.readAddress(".key2.verifier");
+        deployCodeTo("LeanSphincsVerifier.sol:LeanSphincsVerifier", verifier);
+        bytes memory key2 = json.readBytes(".key2.publicKey");
+        assertEq(json.readBytes32(".key2.signerKey"), account.keyOf(verifier, key2));
+        assertEq(json.readBytes32(".key2.signerKey"), keccak256(abi.encode(verifier, keccak256(key2))));
+
+        entryPoint.handleOp(_op(0));
+        entryPoint.handleOp(_op(1));
+        entryPoint.handleOp(_op(3));
+        assertEq(account.signerKey(), json.readBytes32(".key2.signerKey"));
+        entryPoint.handleOp(_op(4));
+        assertEq(recipient.balance, 3);
+
+        PackedUserOperation memory builtIn = _op(5);
+        vm.expectRevert(abi.encodeWithSelector(MockEntryPoint.ValidationFailed.selector, 1));
+        entryPoint.handleOp(builtIn);
+    }
+
+    function _appSeparator() private view returns (bytes32) {
+        return keccak256(
             abi.encode(
                 keccak256(
                     "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
@@ -118,6 +173,10 @@ contract OwnerSignaturesTest is Test {
                 json.readAddress(".typedData.app")
             )
         );
+    }
+
+    function _grantHash() private view returns (bytes32) {
+        bytes32 appSeparator = _appSeparator();
         assertEq(appSeparator, json.readBytes32(".typedData.appSeparator"));
         bytes32 structHash = keccak256(
             abi.encode(

@@ -267,11 +267,18 @@ def bench() -> list[dict]:
 
         # The verifier on its own: ERC-7913 `verify` on a Rust signature, and upstream's `verify` on a
         # Python-signed vector (reference).
+        # `mze-sign sign` prints the account framing `0[20] || uint16(36) || P || root || sig`; the
+        # verifier takes the key `P || root` and the bare signature.
         public_key = run([str(MZE_SIGN), "public-key", SIGNER_SEED], cwd=ROOT)
-        key1 = run(["cast", "keccak", public_key])
+        key1 = run(["cast", "keccak", public_key])  # its built-in `signerKey`
         h = rand32(rng)
+        framed = run([str(MZE_SIGN), "sign", SIGNER_SEED, h], cwd=ROOT)
+        assert framed[2 + 44:2 + 116] == public_key[2:], "unexpected account signature framing"
+        raw = "0x" + framed[2 + 116:]
+        assert c.call(lean, "verify(bytes,bytes32,bytes)(bytes4)", public_key, h, raw) == \
+            run(["cast", "sig", "verify(bytes,bytes32,bytes)"])
         c.send("LeanSphincsVerifier.verify (ERC-7913), real signature", lean, "verify(bytes,bytes32,bytes)",
-               key1, h, run([str(MZE_SIGN), "sign", SIGNER_SEED, h], cwd=ROOT), trace=True)
+               public_key, h, raw, trace=True)
         c.send("LeanSphincs.verify (upstream entry point, reference)", lean,
                "verify(bytes32,bytes32,bytes32,bytes32,bytes)", vectors[0]["P"], vectors[0]["root"],
                vectors[0]["m0"], vectors[0]["m1"], vectors[0]["sig"], trace=True)

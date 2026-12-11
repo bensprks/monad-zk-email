@@ -81,9 +81,9 @@ Residual risks:
   code on Monad mainnet). An app that sponsors its members can submit their
   user operations itself, with a paymaster paying the gas; no public bundler
   is needed.
-- **Known gap.** The tests use a minimal EntryPoint stub; the `initCode`
-  path has not been tested against a real EntryPoint or a bundler's
-  validation rules.
+- **Tested.** `EntryPointV09.t.sol` runs the account under the reference
+  EntryPoint v0.9: creation from `initCode`, prefund, a paymaster and nonces.
+  A bundler's ERC-7562 validation rules are not tested.
 
 ## The email account is the likelier attack
 
@@ -167,6 +167,7 @@ Account signatures:
 | an ERC-1271 signature used on another account or chain | ERC-7739: the signed digest is under the account's own EIP-712 domain (name, version, chain, address) |
 | an ERC-1271 signature used as a user operation signature, or the reverse | ERC-1271 accepts only a signature of the hash's ERC-7739 digest; matching a user operation hash would take a Keccak-256 collision |
 | a signature by a key the account has since replaced | the account checks the current key only |
+| a key presented under another scheme (built-in key framed for a verifier, or the reverse) | `signerKey` commits to the verifier; the two commitment forms hash 36 and 64 bytes |
 
 ## Privacy
 
@@ -199,6 +200,18 @@ signed message is `userOpHash ‖ 00000000`, so a second user operation with
 the same hash would carry the same signature: the bound is 128-bit
 collision resistance of the 32-byte hash. ERC-1271 signatures are of
 ERC-7739 digests, under the same bound.
+
+**Other schemes.** The account can move to any ERC-7913 verifier its owner
+names, by `setSigner` or by email recovery. Such a verifier is trusted only by
+the accounts that choose it: one that accepts forgeries hands those accounts
+to anyone, and nobody else. The account does not vet verifiers, so a wallet
+should offer only reviewed ones. Email recovery can also move an account to a
+verifier, under the same timelock and veto as any key change.
+
+**Passkey keys.** Keys derived from a passkey depend on its relying party
+(`rpId`): only wallets on that site can sign. Losing the passkey, or the site,
+loses the keys unless the secret was exported or the account moved to another
+key first.
 
 ## Relayers
 

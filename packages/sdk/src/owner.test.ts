@@ -10,11 +10,13 @@ import {
   ACCOUNT_SIGNATURE_BYTES,
   accountDomain,
   type Call,
+  contentsDescriptor,
   createPasskeyKeySeed,
   domainSeparator,
   encodeCalls,
   encodeExecute,
   encodeTypedDataSignature,
+  externalSignerKey,
   exportPasskeySecret,
   getPasskeyKeySeed,
   type Hex,
@@ -52,11 +54,35 @@ test("ERC-7739 digests and typed-data signature", () => {
     t.appSeparator,
   );
   assert.equal(typedDataHash(t.appSeparator, t.contentsHash), t.hash);
-  assert.equal(typedDataSignDigest(account, t.appSeparator, t.contentsHash, t.contentsType), t.digest);
+  assert.equal(typedDataSignDigest(account, t.appSeparator, t.contentsHash, t.contentsType, "Grant"), t.digest);
   const inner: Hex = t.signature.slice(0, 2 + 2 * ACCOUNT_SIGNATURE_BYTES);
-  assert.equal(encodeTypedDataSignature(inner, t.appSeparator, t.contentsHash, t.contentsType), t.signature);
-  assert.throws(() => typedDataSignDigest(account, t.appSeparator, t.contentsHash, "Grant"));
-  assert.throws(() => typedDataSignDigest(account, t.appSeparator, t.contentsHash, "(uint256 x)"));
+  assert.equal(
+    encodeTypedDataSignature(inner, t.appSeparator, t.contentsHash, t.contentsType, "Grant"),
+    t.signature,
+  );
+  // A struct with a nested struct that sorts first: explicit-mode descriptor.
+  const n = fixture.nestedTypedData;
+  assert.equal(contentsDescriptor(n.contentsType, n.contentsName), n.descriptor);
+  assert.equal(n.descriptor, `${n.contentsType}${n.contentsName}`);
+  assert.equal(typedDataSignDigest(account, t.appSeparator, n.contentsHash, n.contentsType, n.contentsName), n.digest);
+  const nestedInner: Hex = n.signature.slice(0, 2 + 2 * ACCOUNT_SIGNATURE_BYTES);
+  assert.equal(
+    encodeTypedDataSignature(nestedInner, t.appSeparator, n.contentsHash, n.contentsType, n.contentsName),
+    n.signature,
+  );
+  // Malformed types and names are refused.
+  for (const [type, name] of [
+    ["Grant)", "Grant"],
+    [t.contentsType, ""],
+    [t.contentsType, "Gr ant"],
+    [t.contentsType, "Grant)"],
+    ["Grant(uint64 expiry", "Grant"],
+    [t.contentsType, "Action"],
+    [`X${t.contentsType}`, "Grant"],
+  ] as const) {
+    assert.throws(() => contentsDescriptor(type, name), `${type} / ${name}`);
+    assert.throws(() => typedDataSignDigest(account, t.appSeparator, t.contentsHash, type, name));
+  }
 
   const p = fixture.personalSign;
   assert.equal(personalSignDigest(account, p.hash), p.digest);
@@ -69,11 +95,24 @@ test("ERC-7821 callData, and eject by setSigner", () => {
   const rotate = setSignerCall(fixture.account, fixture.key1.signerKey);
   assert.equal(encodeExecute([transfer, rotate]), fixture.ops[0].callData);
   assert.equal(encodeExecute([transfer]), fixture.ops[1].callData);
+  assert.throws(() => setSignerCall(fixture.account, `0x${"00".repeat(32)}`));
+  assert.throws(() => encodeExecute([{ ...transfer, data: "0xabc" }]));
   // Calldata of 0, 31, 32 and 33 bytes pads to whole words.
   for (const n of [0, 31, 32, 33]) {
     const enc = encodeCalls([{ target: fixture.recipient, value: 0n, data: hex(new Uint8Array(n).fill(1)) }]);
     assert.equal(enc.length, 32 * (2 + 1 + 4 + Math.ceil(n / 32)));
   }
+});
+
+test("moving the account to an ERC-7913 verifier", () => {
+  const k = fixture.key2;
+  assert.equal(externalSignerKey(k.verifier, k.publicKey), k.signerKey);
+  assert.notEqual(externalSignerKey(k.verifier, k.publicKey), signerKey(k.publicKey));
+  assert.equal(encodeExecute([setSignerCall(fixture.account, k.signerKey)]), fixture.ops[3].callData);
+  const op = fixture.ops[4];
+  assert.equal(op.signature.slice(0, 2 + 44 + 72), `${k.verifier}0024${k.publicKey.slice(2)}`);
+  assert.throws(() => externalSignerKey(`0x${"00".repeat(20)}`, k.publicKey));
+  assert.throws(() => externalSignerKey(k.verifier, "0x"));
 });
 
 /** A passkey whose PRF output is the fixture's for our salt, and unrelated for any other. */

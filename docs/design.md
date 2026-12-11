@@ -12,8 +12,8 @@ timelocked authority the current key can veto, never the sole authority
 
 | component | role |
 |---|---|
-| [`HashSigAccount`](../contracts/src/HashSigAccount.sol) | Smart account built from [OpenZeppelin Contracts](https://github.com/OpenZeppelin/openzeppelin-contracts) v5.7: `Account` (ERC-4337, EntryPoint v0.9 by default), `ERC7739` (ERC-1271 `isValidSignature`) and `ERC7821` (`execute` of call batches). Adds its own signer: the leanSPHINCS key (`signerKey`, one slot, `setSigner`), checked by `LeanSphincs` (inherited by the implementation). Takes key changes from its recovery module. |
-| [`LeanSphincsVerifier`](../contracts/src/LeanSphincsVerifier.sol) | ERC-7913 verifier with the same check, for other accounts (for example OpenZeppelin's `SignerERC7913`). `HashSigAccount` does not use it. |
+| [`HashSigAccount`](../contracts/src/HashSigAccount.sol) | Smart account built from [OpenZeppelin Contracts](https://github.com/OpenZeppelin/openzeppelin-contracts) v5.7: `Account` (ERC-4337, EntryPoint v0.9 by default), `ERC7739` (ERC-1271 `isValidSignature`) and `ERC7821` (`execute` of call batches). Adds its own signer: one slot (`signerKey`, `setSigner`) that commits to a signature scheme and a public key, checked by `LeanSphincs` (inherited by the implementation) or by an ERC-7913 verifier. Takes key changes from its recovery module, and holds ERC-721 and ERC-1155 tokens. |
+| [`LeanSphincsVerifier`](../contracts/src/LeanSphincsVerifier.sol) | ERC-7913 verifier with the same check, for other accounts (for example OpenZeppelin's `SignerERC7913`). `HashSigAccount` uses its built-in check instead. |
 | [`HashSigAccountFactory`](../contracts/src/HashSigAccountFactory.sol) | ERC-1167 clones at CREATE2 addresses that commit to the initial key and recovery setup. |
 | [`EmailRecoveryModule`](../contracts/src/EmailRecoveryModule.sol) | Per account: email commitment, delay, nonce and at most one pending key change. Builds the DKIM statement's public inputs and calls the verifier. |
 | [`DkimKeyRegistry`](../contracts/src/DkimKeyRegistry.sol) | (domain, selector) → RSA-2048 modulus, with timelocked governance, immediate revocation, and per-account pin or override. |
@@ -40,10 +40,11 @@ to the audited version when it is published.
 |---|---:|
 | public key `P ‖ root` | 36 |
 | leanSPHINCS signature | 5,646 |
-| account signature = `P ‖ root ‖ sig` | 5,682 |
+| account signature = `verifier[20] ‖ keyLength[2] ‖ P ‖ root ‖ sig`, verifier zero | 5,704 |
 
-- **Key.** The account stores `signerKey = keccak256(P ‖ root)`, one slot,
-  and the user operation carries the 36-byte key. Storing the key itself
+- **Key.** The account stores one slot, `signerKey = keyOf(verifier, publicKey)`,
+  and every signature carries the scheme and the public key. For the built-in
+  scheme (`verifier = 0`) that is `keccak256(P ‖ root)`. Storing the key itself
   would take two slots and lengthen the Subject command, which carries the
   new key and shares the circuit's SHA-256 budget with the signed headers.
 - **Message.** leanSPHINCS signs 36 bytes; the account signs
@@ -52,7 +53,7 @@ to the audited version when it is published.
   (128-bit collision resistance).
 - **Verifier.** The account's signer is its own, not OpenZeppelin's
   `SignerERC7913`: it reads `signerKey` (one slot) and calls `LeanSphincs.verify`
-  through `LeanSphincsCall`, which first checks `keccak256(P ‖ root) == signerKey`.
+  through `LeanSphincsCall`, after checking the signature's key against `signerKey`.
   Upstream's verifier uses memory from offset 0 and always ends in `return`,
   so it cannot be inlined as a library and is called with `STATICCALL`. By
   default the target is the implementation itself, which inherits
@@ -65,7 +66,33 @@ to the audited version when it is published.
   limit is 340,000 signatures per key in its standard profile (32,610,000 in
   its automated profile); the account does not count them.
 
-Changing parameter sets means deploying a new account implementation.
+### Signature schemes
+
+`signerKey` names the scheme as well as the key, so an account can move to
+another signature scheme without a new implementation:
+
+```text
+keyOf(0, publicKey)        = keccak256(publicKey)                                  built-in leanSPHINCS, 36-byte key
+keyOf(verifier, publicKey) = keccak256(abi.encode(verifier, keccak256(publicKey)))  any ERC-7913 verifier
+signature                  = verifier[20] ‖ uint16(publicKey.length) ‖ publicKey ‖ schemeSignature
+```
+
+- **Moving.** `setSigner(keyOf(verifier, publicKey))` by user operation, or an
+  email recovery naming that key, moves the account to `verifier`, for example
+  a leanSPHINCS parameter set after an audit, or a wrapper around a future
+  hash-based signature precompile. The Subject command already carries an
+  opaque 32-byte key, so recovery needs no change.
+- **Checking.** Verifier zero runs the built-in check on a 36-byte key and
+  the message `hash ‖ 00000000`. Any other verifier is called through
+  OpenZeppelin's `SignatureChecker` (ERC-7913) with the 32-byte hash; an empty
+  key or a verifier without code fails.
+- **Domain separation.** The two forms hash 36 and 64 bytes, and the built-in
+  check takes only 36-byte keys, so a key under one scheme cannot be presented
+  under the other (`test_MalformedErc7913KeysRefused`,
+  `test_MoveToVerifier`).
+- **Trust.** The owner chooses the verifier. A verifier that accepts forgeries
+  endangers only the accounts that chose it; the account calls it with
+  `STATICCALL` and reads its answer, nothing more.
 
 ### Interface awaiting `monad-pq-zk` v0.2.0
 
@@ -98,6 +125,14 @@ including a structured mutation test that flips a bit in every byte of every
 signature section. Those vectors sign arbitrary 36-byte messages, not user
 operation hashes, so they go through a harness that exposes the account's
 check with the last four message bytes as a parameter.
+
+`contracts/test/EntryPointV09.t.sol` runs the account under the reference
+EntryPoint v0.9 (`eth-infinitism/account-abstraction` at `v0.9.0`, deployed at
+its canonical address): deployment from `initCode` through the factory with
+the recovery module configured, prefund and bundler payment, a paymaster built
+on OpenZeppelin's `Paymaster`, the EIP-712 user operation hash, nonces, and a
+move to an ERC-7913 verifier after which the old key fails with `AA24`. The
+other flow tests use a minimal mock EntryPoint.
 
 ## Flows
 
@@ -155,9 +190,19 @@ account contracts, unchanged:
   signature for one account therefore fails on any other with the same key,
   and is not a user operation signature. The SDK and `mze-sign` compute both
   digests (`typedDataSignDigest`, `personalSignDigest`).
+- **Nested structs.** ERC-7739 needs the app's contents type with every
+  struct it uses, sorted by name. When the primary struct does not sort first
+  (`Permit` using `Action`), the descriptor is explicit: the sorted types
+  followed by the primary type's name (`contentsDescriptor` in the SDK,
+  `contents_descr` in `mze-sign`). Names may not contain `(`, `)`, `,`, spaces or NUL,
+  and both reject such input rather than sign a digest the account will refuse.
 - **Calls through ERC-7821.** A user operation's `callData` is
   `execute(mode, abi.encode(Execution[]))` in batch mode, from the EntryPoint
-  or the account itself; a failing call reverts the batch.
+  or the account itself; a failing call reverts the batch. OpenZeppelin treats
+  a call to `address(0)` as a call to the account itself, so a batch built with
+  an unset target calls the account rather than failing.
+- **Tokens.** The account implements `onERC721Received` and the ERC-1155
+  receiver hooks, so `safeTransferFrom` to it succeeds.
 - **Sponsored gas.** The app submits its members' user operations to the
   EntryPoint itself (`handleOps`) and pays through a paymaster, for example
   OpenZeppelin's `Paymaster`; no public bundler is needed. The account's
@@ -186,7 +231,13 @@ seed(index)  = SHA-256("MZES" || 00000001 || prf || index[4, big-endian])  32 by
   member's devices. leanSPHINCS is stateless, so signing from several devices
   is safe; the lifetime limit (340,000 signatures per key) still applies.
 - **Rotation.** `index` 1, 2, … give unrelated keys from the same passkey;
-  `setSigner` moves the account to the next.
+  `setSigner` moves the account to the next. The account stores only a hash,
+  so a wallet that has lost track of the index finds it by deriving keys
+  0, 1, … (about 54 ms each in a browser) until one matches `signerKey`, or
+  keeps the index with the account's other settings.
+- **One site.** A passkey's PRF output depends on its relying party (`rpId`).
+  A wallet on another domain gets different keys from the same passkey, so
+  moving the wallet means exporting the secret or ejecting first.
 - **Post-quantum.** The PRF is symmetric (CTAP's `hmac-secret` is
   HMAC-SHA-256 under a secret the authenticator keeps with the credential); the
   passkey's own P-256 key signs the WebAuthn assertion but does not enter the

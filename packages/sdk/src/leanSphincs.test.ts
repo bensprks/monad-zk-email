@@ -43,6 +43,9 @@ test("message and account signature framing", () => {
   const v = vectors[0]!;
   const sig = encodeAccountSignature(publicKey(v), v.sig);
   assert.equal((sig.length - 2) / 2, ACCOUNT_SIGNATURE_BYTES);
-  assert.equal(sig, `${publicKey(v)}${v.sig.slice(2)}`);
+  assert.equal(sig, `0x${"00".repeat(20)}0024${publicKey(v).slice(2)}${v.sig.slice(2)}`);
   assert.throws(() => encodeAccountSignature(publicKey(v), "0x00"));
+  // Odd-length hex is refused, not truncated.
+  assert.throws(() => encodeAccountSignature(`${publicKey(v)}0`, v.sig));
+  assert.throws(() => signerKey("0xabc"));
 });
