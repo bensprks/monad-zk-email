@@ -7,7 +7,7 @@ use p3_matrix::dense::RowMajorMatrix;
 
 use super::air::{CH_BETA, CH_GAMMA, CV_N};
 use super::layout::*;
-use super::parser::{self, ALL_STATES, NUM_CLASSES, State, Token};
+use super::parser::{self, DFA_PERIOD};
 use monad_pq_prover::rsa2048::arith::LIMB_BITS;
 use monad_pq_prover::rsa2048::chip as rsa_chip;
 use monad_pq_prover::{EF, F};
@@ -33,8 +33,8 @@ fn bits_g(row: &[F], start: usize, len: usize, gp: &[EF]) -> EF {
         .fold(EF::ZERO, |acc, (b, _)| acc + gp[b])
 }
 
-fn one_of(row: &[F], start: usize, n: usize) -> Option<usize> {
-    (0..n).find(|&k| row[start + k] == F::ONE)
+fn packed_flags(row: &[F]) -> F {
+    (0..parser::NUM_ACTION_FLAGS).fold(F::ZERO, |acc, k| acc + F::from_u32(1 << k) * row[FLAGS + k])
 }
 
 pub fn aux_trace(main: &RowMajorMatrix<F>, cv: &[EF], challenges: &[EF]) -> RowMajorMatrix<EF> {
@@ -52,7 +52,16 @@ pub fn aux_trace(main: &RowMajorMatrix<F>, cv: &[EF], challenges: &[EF]) -> RowM
     };
     let (r_from, r_subj) = (rlc(b"from"), rlc(b"subject"));
     let periodic = periodic_columns();
-    let (table, table_byte) = (&periodic[PER_TABLE], &periodic[PER_BYTE]);
+    let (per_class, per_byte, per_up_in64) = (
+        &periodic[PER_CLASS],
+        &periodic[PER_BYTE],
+        &periodic[PER_UP_IN64],
+    );
+    let (per_dfa_s, per_dfa_n, per_dfa_cf) = (
+        &periodic[PER_DFA_S],
+        &periodic[PER_DFA_N],
+        &periodic[PER_DFA_CF],
+    );
 
     let h = main.height();
     let w = main.width();
@@ -60,13 +69,24 @@ pub fn aux_trace(main: &RowMajorMatrix<F>, cv: &[EF], challenges: &[EF]) -> RowM
     let row = |i: usize| &m[(i % h) * w..(i % h + 1) * w];
     let mut aux = vec![EF::ZERO; h * AUX_WIDTH];
     aux[A_SR] = EF::ONE;
-    let mut log_terms = Vec::with_capacity(2 * h);
+    let mut log_terms = Vec::with_capacity(4 * h);
+    let end_shift = F::from_u32((parser::END_CLASS - parser::BAD) as u32);
+    let c32 = F::from_u32(32);
     for i in 0..h {
-        let r = row(i);
-        let classes = (0..parser::NUM_CLASS_BITS)
-            .fold(F::ZERO, |acc, k| acc + F::from_u32(1 << k) * r[IND + k]);
-        log_terms.push(beta - (gamma * r[BYTE] + classes));
-        log_terms.push(beta - (gamma * table_byte[i % BLOCK] + table[i % BLOCK]));
+        let (r, rn) = (row(i), row(i + 1));
+        let j = i % BLOCK;
+        let q_byte = EF::from(r[CLASS]) + gamma * r[BYTE] + gp[2] * (r[UP] + F::TWO * r[IN64]);
+        let t_byte = EF::from(per_class[j]) + gamma * per_byte[j] + gp[2] * per_up_in64[j];
+        let dj = i % DFA_PERIOD;
+        let eff_class = r[CLASS] + end_shift * r[ENDR];
+        let q_dfa = EF::from(r[STATE_ID])
+            + gamma * rn[STATE_ID]
+            + gp[2] * (eff_class + c32 * packed_flags(r));
+        let t_dfa = EF::from(per_dfa_s[dj]) + gamma * per_dfa_n[dj] + gp[2] * per_dfa_cf[dj];
+        log_terms.push(beta - q_byte);
+        log_terms.push(beta - t_byte);
+        log_terms.push(beta - q_dfa);
+        log_terms.push(beta - t_dfa);
     }
     let inv = p3_field::batch_multiplicative_inverse(&log_terms);
 
@@ -83,10 +103,14 @@ pub fn aux_trace(main: &RowMajorMatrix<F>, cv: &[EF], challenges: &[EF]) -> RowM
         let a = &mut cur[i * AUX_WIDTH..];
         let mut nx: [EF; AUX_WIDTH] = core::array::from_fn(|c| a[c]);
         let byte = r[BYTE];
-        let lb = byte + F::from_u32(32) * r[IND + parser::UP];
+        let lb = byte + F::from_u32(32) * r[UP];
 
-        // LogUp.
-        nx[A_LOG] = a[A_LOG] + inv[2 * i] * r[CM] - inv[2 * i + 1] * r[MULT];
+        // Byte LogUp and DFA LogUp.
+        let byte_on = r[CM] + if bnd { r[LASTB] } else { F::ZERO };
+        nx[A_LOG] = a[A_LOG] + inv[4 * i] * byte_on - inv[4 * i + 1] * r[MULT];
+        let ck_sum = (0..NUM_COLON_FLAGS).fold(F::ZERO, |acc, k| acc + r[COLON_FLAGS + k]);
+        let dfa_on = r[PH] - r[FH] * ck_sum + r[ENDR] * r[FH];
+        nx[A_DFA] = a[A_DFA] + inv[4 * i + 2] * dfa_on - inv[4 * i + 3] * r[DFA_MULT];
 
         if fs {
             if is(PB) {
@@ -99,14 +123,10 @@ pub fn aux_trace(main: &RowMajorMatrix<F>, cv: &[EF], challenges: &[EF]) -> RowM
         if fh {
             let hnext = !bnd || next_is(FH);
             let ph = is(PH);
-            let state = ALL_STATES[one_of(r, STATE, ALL_STATES.len()).expect("one-hot state")];
-            let class = one_of(r, IND, NUM_CLASSES);
-            let ck = is(CK);
             // Name inverse.
             let t = a[A_T];
-            let other = ck && next_is(STATE + State::OtherValue as usize);
             // No inverse exists for a dishonest trace naming a From or Subject field "other".
-            a[A_NI] = if other {
+            a[A_NI] = if is(C_OTHER) {
                 ((t - r_from) * (t - r_subj))
                     .try_inverse()
                     .unwrap_or(EF::ZERO)
@@ -116,33 +136,23 @@ pub fn aux_trace(main: &RowMajorMatrix<F>, cv: &[EF], challenges: &[EF]) -> RowM
             nx[A_NI] = EF::ZERO;
             // Token.
             if ph {
-                let class = class.expect("byte class");
-                let token = if ck {
-                    Token::Reset
-                } else {
-                    parser::step(state, class).map_or(Token::Hold, |s| s.token)
-                };
-                nx[A_T] = match token {
-                    Token::Hold => t,
-                    Token::Lower => t * gamma + lb,
-                    Token::Raw => t * gamma + byte,
-                    Token::Reset => EF::ONE,
-                };
+                let (lo, raw, rst) = (r[TOK_LO], r[TOK_RAW], r[TOK_RST]);
+                nx[A_T] = (t * gamma + lb) * lo
+                    + (t * gamma + byte) * raw
+                    + EF::from(rst)
+                    + t * (F::ONE - lo - raw - rst);
             } else if !hnext {
                 nx[A_T] = EF::ZERO;
             }
             // Address RLC and power.
-            let (aa, ai) = (is(AA), is(AI));
-            if ai {
-                nx[A_AR] = EF::ZERO;
-                nx[A_PW] = EF::ONE;
-            } else if aa {
-                nx[A_AR] = a[A_AR] + a[A_PW] * lb;
-                nx[A_PW] = a[A_PW] * gamma;
-            }
-            if !hnext {
-                nx[A_PW] = EF::ZERO;
-            }
+            let aa = r[AA];
+            let ai = r[C_FANG] + r[C_FBARE];
+            nx[A_AR] = a[A_AR] + a[A_PW] * lb * aa - a[A_AR] * ai;
+            nx[A_PW] = if hnext {
+                a[A_PW] + (a[A_PW] * gamma - a[A_PW]) * aa + (EF::ONE - a[A_PW]) * ai
+            } else {
+                EF::ZERO
+            };
         }
         if fk {
             let lr = is(LR);

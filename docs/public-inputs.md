@@ -92,7 +92,7 @@ rejects a longer `H` with `Error::HeaderTooLong`.
    the `d=` tag, lowercased, equals the public domain bytes, and the value of
    the `s=` tag, lowercased, equals the public selector bytes. A tag is matched
    only at the start of a tag-spec: right after the field's colon or after a
-   `;`, optionally followed by one space. RFC 6376 allows whitespace around
+   `;`, skipping any spaces. RFC 6376 allows whitespace around
    `=`, and relaxed canonicalization leaves it as single spaces, so a space
    may follow the tag name (`d =x`), and spaces inside a `d=`, `s=` or `c=`
    value are skipped (`d= example.com ;` gives `example.com`). `l=`, with or

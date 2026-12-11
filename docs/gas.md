@@ -36,37 +36,37 @@ cold account access).
 
 | operation | calldata bytes | charged gas | calldata floor | execution gas | verifier call |
 |---|---:|---:|---:|---:|---:|
-| deploy DkimKeyRegistry |  | 1,206,913 |  |  |  |
+| deploy DkimKeyRegistry |  | 1,185,927 |  |  |  |
 | deploy MockDkimVerifier (test only) |  | 277,314 |  |  |  |
 | deploy MockEntryPoint (test only) |  | 412,986 |  |  |  |
-| deploy EmailRecoveryModule |  | 2,033,036 |  |  |  |
+| deploy EmailRecoveryModule |  | 1,999,424 |  |  |  |
 | deploy LeanSphincs (standalone verifier) |  | 1,814,698 |  |  |  |
-| deploy HashSigAccount implementation (verifier inherited) |  | 2,634,273 |  |  |  |
+| deploy HashSigAccount implementation (verifier inherited) |  | 2,621,530 |  |  |  |
 | deploy HashSigAccountFactory |  | 344,842 |  |  |  |
 | account: leanSPHINCS check, real signature (inherited verifier, python_key0_0) | 5,828 | 249,980 | 249,980 | 95,677 | 85,935 |
 | account: leanSPHINCS check, real signature (inherited verifier, python_key0_1) | 5,828 | 249,980 | 249,980 | 95,715 | 85,973 |
 | account: leanSPHINCS check, real signature (standalone verifier, python_key0_0) | 5,828 | 249,980 | 249,980 | 105,317 | 95,575 |
 | account: leanSPHINCS check, real signature (standalone verifier, python_key0_1) | 5,828 | 249,980 | 249,980 | 105,355 | 95,613 |
 | LeanSphincs.verify alone (standalone, reference) | 5,860 | 250,300 | 250,300 | 85,475 |  |
-| deploy DkimEmail100Verifier (100-bit DKIM verifier) |  | 19,137,338 |  |  |  |
-| DkimEmail100Verifier.verify (end-to-end test email 0) | 127,140 | 8,623,147 | 4,831,440 |  |  |
-| DkimEmail100Verifier.verify (end-to-end test email 1) | 124,516 | 8,562,246 | 4,727,020 |  |  |
-| end-to-end: module request with the real DkimEmail100Verifier (email 1) | 116,260 | 8,833,245 | 4,644,730 |  |  |
-| end-to-end: veto via handleOp (real leanSPHINCS signature) | 6,340 | 263,107 | 255,250 | 146,729 | 86,077 |
-| end-to-end: module request with the real DkimEmail100Verifier (email 2) | 117,828 | 8,872,944 | 4,706,790 |  |  |
-| end-to-end: module execute (after timelock) | 36 | 122,754 | 21,630 |  |  |
-| end-to-end: handleOp 1-wei transfer by the recovered key | 6,308 | 282,408 | 254,420 | 164,460 | 85,764 |
+| deploy DkimEmail100Verifier (100-bit DKIM verifier) |  | 20,703,100 |  |  |  |
+| DkimEmail100Verifier.verify (end-to-end test email 0) | 124,356 | 8,049,227 | 4,721,790 |  |  |
+| DkimEmail100Verifier.verify (end-to-end test email 1) | 121,668 | 7,981,578 | 4,613,040 |  |  |
+| end-to-end: module request with the real DkimEmail100Verifier (email 1) | 113,028 | 8,241,014 | 4,515,750 |  |  |
+| end-to-end: veto via handleOp (real leanSPHINCS signature) | 6,340 | 262,894 | 255,250 | 146,521 | 86,077 |
+| end-to-end: module request with the real DkimEmail100Verifier (email 2) | 115,268 | 8,302,566 | 4,604,930 |  |  |
+| end-to-end: module execute (after timelock) | 36 | 122,821 | 21,630 |  |  |
+| end-to-end: handleOp 1-wei transfer by the recovered key | 6,308 | 282,149 | 254,420 | 164,209 | 85,764 |
 | registry: proposeKey (stores a new 2048-bit modulus) | 516 | 201,511 | 34,560 |  |  |
 | registry: activateKey (after timelock) | 36 | 60,775 | 22,440 |  |  |
 | registry: storeKey (account-chosen modulus) | 324 | 140,469 | 32,070 |  |  |
-| registry: setPolicy (pin) | 100 | 106,808 | 24,040 |  |  |
-| factory: createAccount (clone + initialize + configure) | 260 | 192,919 | 25,550 |  |  |
-| module: request (enrol; mock DKIM verifier) | 452 | 331,032 | 29,870 |  |  |
-| module: execute (after timelock) | 36 | 140,452 | 22,050 |  |  |
-| account: handleOp 1-wei transfer (real leanSPHINCS signature) | 6,308 | 255,469 | 255,470 | 129,560 | 85,864 |
-| account: handleOp 1-wei transfer again (real leanSPHINCS signature) | 6,308 | 255,469 | 255,470 | 129,560 | 85,864 |
-| module: request (recover; mock DKIM verifier) | 452 | 331,172 | 29,930 |  |  |
-| account: veto via handleOp (real leanSPHINCS signature) | 6,340 | 263,175 | 255,910 | 146,533 | 85,881 |
+| registry: setPolicy (pin) | 100 | 106,469 | 24,040 |  |  |
+| factory: createAccount (clone + initialize + configure) | 260 | 192,654 | 25,550 |  |  |
+| module: request (enrol; mock DKIM verifier) | 452 | 330,832 | 29,900 |  |  |
+| module: execute (after timelock) | 36 | 140,519 | 22,050 |  |  |
+| account: handleOp 1-wei transfer (real leanSPHINCS signature) | 6,308 | 255,469 | 255,470 | 129,309 | 85,864 |
+| account: handleOp 1-wei transfer again (real leanSPHINCS signature) | 6,308 | 255,469 | 255,470 | 129,309 | 85,864 |
+| module: request (recover; mock DKIM verifier) | 452 | 330,850 | 29,900 |  |  |
+| account: veto via handleOp (real leanSPHINCS signature) | 6,340 | 262,962 | 255,910 | 146,325 | 85,881 |
 | registry: revokeKey | 36 | 42,201 | 22,410 |  |  |
 
 ### Reading the table
@@ -76,8 +76,8 @@ cold account access).
 - **The calldata floor usually sets the charge.** A transaction carrying a
   leanSPHINCS signature is charged its EIP-7623 calldata floor on this node
   whenever execution plus standard calldata cost is lower: 249,980 for the
-  check alone and 255,469 for a 1-wei transfer (execution 129,560). The veto
-  executes more (146,533) and rises above the floor to 263,175. Whether
+  check alone and 255,469 for a 1-wei transfer (execution 129,309). The veto
+  executes more (146,325) and rises above the floor to 262,962. Whether
   Monad mainnet applies the EIP-7623 floor as `anvil --network monad` does
   is not checked here.
 - **The account's check** (`validateUserOp`'s signature path) takes 95.7k
@@ -122,70 +122,78 @@ generation 13.2 ms, about 7.0 ms per signature.
 ## DKIM proof verification
 
 `DkimEmail100Verifier` (`crates/mze-air`, layout v2, 100 proven bits, built
-on `monad-pq-zk` tag `dkim-pin-e373110`) verifies one proof per call; the
+on `monad-pq-zk` tag `dkim-pin-782a8ad`) verifies one proof per call; the
 two `verify` rows in the table above are its proofs of `mze-dkim`'s two
-end-to-end test emails. Per FRI profile, the largest charged gas over 3
-independent proofs, measured the same way (Foundry 1.9.0, this repository's
-compiler settings), and native proving with `mze-prove --features parallel`
-on an Apple M3 Max (median of 3, peak RSS over all runs; timed on `dkim-pin-c3f6a1f`, whose proofs are byte-identical):
+end-to-end test emails. Per FRI profile, the largest proof and charged gas
+over 3 independent proofs, measured the same way (Foundry 1.9.0, this
+repository's compiler settings), and native proving with `mze-prove --features
+parallel` on an Apple M3 Max (median of 3 on 16 threads, single run on 1
+thread, peak RSS over all runs):
 
 | profile | proof | charged gas | proving, 16 threads | 1 thread | prover RSS |
 |---|---:|---:|---:|---:|---:|
-| 100-bit `lb7 q22 qp24` (production) | 118.1 KB | 8,623,147 | 2.31 s | 17.9 s | 0.34 GiB |
-| 100-bit `lb6 q26 qp23` | 130.4 KB | 9,241,379 | 1.06 s | 7.7 s | 0.34 GiB |
-| 100-bit `lb3 q52 qp23` | 200.6 KB | 12,971,278 | 0.44 s | 3.3 s | 0.28 GiB |
-| 126-bit (was 128) `lb7 q30` | 153.2 KB | 10,104,001 | 2.59 s | 21.0 s | 0.34 GiB |
-| 127-bit (was 128) `lb6 q38` | 179.4 KB | 11,363,213 | 0.94 s | 6.5 s | 0.34 GiB |
+| 100-bit `lb7 q22 qp24` (production) | 115.3 KB | 8,049,227 | 1.51 s | 9.27 s | 0.31 GiB |
+| 100-bit `lb6 q26 qp23` | 126.2 KB | 8,619,177 | 0.92 s | 4.88 s | 0.31 GiB |
+| 100-bit `lb3 q52 qp23` | 194.7 KB | 12,280,506 | 0.36 s | 1.74 s | 0.25 GiB |
+| 126-bit (was 128) `lb7 q30` | 149.1 KB | 9,485,245 | 1.69 s | 11.19 s | 0.31 GiB |
+| 127-bit (was 128) `lb6 q38` | 175.9 KB | 10,752,394 | 0.85 s | 4.80 s | 0.32 GiB |
 
-- **Default profile.** `lb7 q22` stays the default: it is the cheapest to
-  verify. It misses the 10 s desktop-browser target (13.87 s with 4 Web
-  Workers, below), so it suits server-side proving. The browser-viable
-  profile is `lb6 q26` (9,241,379 gas, 9.11–9.51 s over 5 seeds). To use it,
-  generate its verifier with `mze-prove --log-blowup 6 --queries 26
-  --query-pow 23` (other flags as for production, see
+- **Default profile.** `lb7 q22` is the cheapest to verify (8,049,227 gas)
+  and now clears the 10 s desktop-browser proving target on both 4 Web
+  Workers (8.26 s, 7.52–8.48 s over seeds 1–5) and 16 Web Workers (5.82 s,
+  5.61–5.89 s). `lb6 q26` trades ~570k gas (8,619,177) for ~2× faster
+  browser proving (4.36 s on 4 workers, 3.04 s on 16). To use another
+  profile, generate its verifier with `mze-prove` (see
   `crates/mze-air/README.md`), deploy that verifier, and prove with the same
   flags: each verifier accepts only its own profile's proofs.
-- **Runtime** 87,427 bytes for every profile, under Monad's 128 KiB limit.
-  Deploying the production verifier costs 19.1M charged gas, once.
+- **Runtime** 94,672 bytes for every profile, under Monad's 128 KiB limit.
+  Deploying the production verifier costs 20.7M charged gas, once.
 - **Former 128-bit rows.** Their STARK terms reach 128 bits, but the
   challenge phase, charged over the list-decoding list, limits them to 126
   and 127 proven bits (`crates/mze-air/README.md`). Single-thread times are
   dominated by query-pow grinding.
-- **Compiler settings.** On the previous pin, with 1,000,000 optimizer runs
-  instead of 10,000 the production row measured 8,573,364 (−7.5k, −0.09%) with an 88,339-byte
-  runtime; the repository keeps 10,000.
-- **Browser.** This AIR, proved on fixture 0 with `monad-pq-zk`'s
-  streaming prover in headless Chrome 159 on the same machine (wasm32 with
-  SIMD, 4 Web Workers, seed 1, medians of 3; every proof byte-identical to
-  the native prover's): 13.87 s for the production profile, above the 10 s
-  desktop target, so it is a server-side option; 9.51 s for `lb6 q26` and
-  6.79 s for `lb3 q52`. Over seeds 1–5, `lb6 q26` takes 9.11–9.51 s and
-  `lb7 q22` 12.65–13.87 s (seeds 1–4); without query grinding they take
-  9.34 s and 12.66 s. Peak wasm memory is 305 MiB (`lb7`) and 212 MiB. No
-  mobile device was tested.
-- **Grinding.** Each row above is one seed, and query-pow grinding varies
-  with the transcript: with grinding off, the production profile takes
-  10.26 s on one thread and 1.54 s on 16 (the AIR before the byte-pair
-  lookup: 10.15 s and 1.53 s).
-- **Before.** The layout-v1 verifier, with the commitment and nullifier in
-  Rescue-24, measured 11.2M in `monad-pq-zk`; layout v2 before
-  program-mode constraint evaluation measured 9.5M there.
+- **Browser.** This AIR (allocation-free `DkimAir::eval` and DFA LogUp
+  table), proved on fixture 0 with `monad-pq-zk`'s streaming prover in
+  headless Chrome 159 on the same machine (wasm32 with SIMD, seed 1, medians
+  of 3; every proof byte-identical to the native prover's):
+  - **4 Web Workers:** 8.26 s and 310 MiB for `lb7 q22` (7.52–8.48 s over
+    seeds 1–5; 7.46 s without query grinding); 4.36 s and 227 MiB for
+    `lb6 q26` (4.13–4.80 s over seeds 1–5; 4.11 s without query grinding).
+  - **16 Web Workers:** 5.82 s and 334 MiB for `lb7 q22` (5.61–5.89 s over
+    seeds 1–5; 5.60 s without query grinding); 3.04 s and 251 MiB for
+    `lb6 q26` (2.96–3.11 s over seeds 1–5; 2.98 s without query grinding).
+    (Before removing per-row allocations in `DkimAir::eval`, 16 workers took
+    66–72 s due to WASM allocator lock contention.)
+  No mobile device was tested.
+- **Grinding.** Query-pow grinding varies with the transcript: on seed 1
+  natively (16 threads, fixture 0), `lb7 q22` takes 1.48 s with `qp24` and
+  1.26 s without grinding; `lb6 q26` takes 0.74 s with `qp23` and 0.68 s
+  without grinding.
+- **Before.** The layout-v1 verifier (Rescue-24 commitment and nullifier)
+  measured 11.2M in `monad-pq-zk`; layout v2 before program-mode constraint
+  evaluation measured 9.5M there; layout v2 on `dkim-pin-e373110` (one-hot
+  DFA, raw `EF5.mul` hook) measured 8,623,147 (`lb7 q22`) and 9,241,379
+  (`lb6 q26`); pinning `dkim-pin-782a8ad` + `BasePolyEval` in the hook +
+  dropping `TagStartSp` lowered `lb7 q22` to 8,205,325 and `lb6 q26` to
+  8,794,960 (2-proof max); moving the 22-state DFA and byte class into LogUp
+  tables brought `lb7 q22` to 8,049,227 (7,981,578 on email 1) and `lb6 q26`
+  to 8,593,171 (2-proof max) / 8,619,177 (3-proof max).
 
 ## Email request with the real DKIM verifier
 
 | operation | charged gas |
 |---|---:|
-| `request` with `DkimEmail100Verifier` (two emails) | 8,833,245 and 8,872,944 |
-| `DkimEmail100Verifier.verify` alone (two other emails) | 8,623,147 and 8,562,246 |
-| `request` with the mock verifier | 331,032 and 331,172 |
-| `execute`, recovery (replaces a key) / enrolment (first key) | 122,754 / 140,452 |
+| `request` with `DkimEmail100Verifier` (two emails) | 8,241,014 and 8,302,566 |
+| `DkimEmail100Verifier.verify` alone (two other emails) | 8,049,227 and 7,981,578 |
+| `request` with the mock verifier | 330,832 and 330,850 |
+| `execute`, recovery (replaces a key) / enrolment (first key) | 122,821 / 140,519 |
 
-A `request` transaction carries a 116–118 KB proof and is charged above its
-calldata floor (4.6M to 4.7M). It costs 0.21M to 0.31M more than a `verify`
+A `request` transaction carries a 113–115 KB proof and is charged above its
+calldata floor (4.5M to 4.6M). It costs 0.19M to 0.32M more than a `verify`
 call alone, depending on which measurements are paired: the two are measured
 on different emails, and a direct `verify` call also carries the 279 public
 inputs as calldata, which `request` builds on chain. The earlier projection
-(≈ 9.0M, adding the two measurements) was an upper estimate; the measured
+(≈ 8.4M, adding the two measurements) was an upper estimate; the measured
 figure replaces it.
 
 An enrolment's `execute` costs more than a recovery's because it writes the

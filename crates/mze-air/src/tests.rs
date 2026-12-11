@@ -168,14 +168,22 @@ impl Rng {
         F::from_u64(self.next() % u64::from(F::ORDER_U32))
     }
 
-    /// One class bit, with the upper-case bit at random.
-    fn one_hot(&mut self) -> u32 {
-        1 << self.below(parser::NUM_CLASSES) | (self.next() as u32 & 1) << parser::UP
+    /// Valid `(class, up, in64)` triple.
+    fn valid_triple(&mut self) -> (F, F, F) {
+        (
+            F::from_u32(self.below(parser::NUM_CLASSES) as u32),
+            F::from_u32((self.next() & 1) as u32),
+            F::from_u32(((self.next() >> 1) & 1) as u32),
+        )
     }
 
-    /// Any 19-bit class pattern.
-    fn pattern(&mut self) -> u32 {
-        self.next() as u32 & ((1 << parser::NUM_CLASS_BITS) - 1)
+    /// Arbitrary `(class, up, in64)` with random field class.
+    fn any_triple(&mut self) -> (F, F, F) {
+        (
+            self.field(),
+            F::from_u32((self.next() & 1) as u32),
+            F::from_u32(((self.next() >> 1) & 1) as u32),
+        )
     }
 }
 
@@ -184,22 +192,29 @@ fn int(v: i64) -> F {
     if v < 0 { -f } else { f }
 }
 
-fn one_hot(bits: u32) -> bool {
-    (bits & ((1 << parser::NUM_CLASSES) - 1)).count_ones() == 1
-}
-
-/// The term an honest prover adds to the LogUp running sum `A_LOG` for a row's byte, as
-/// `aux::aux_trace` computes it.
-fn lookup_term(row: &[F]) -> EF {
+/// The terms an honest prover adds to `A_LOG` and `A_DFA` for a row, as `aux::aux_trace` computes
+/// them.
+fn lookup_terms(row: &[F], next_row: &[F]) -> (EF, EF) {
     let ch = test_challenges();
-    let classes = (0..parser::NUM_CLASS_BITS)
-        .fold(F::ZERO, |acc, k| acc + F::from_u32(1 << k) * row[IND + k]);
-    let q = ch[air::CH_GAMMA] * row[BYTE] + classes;
-    (ch[air::CH_BETA] - q).inverse() * row[CM]
+    let gamma = ch[air::CH_GAMMA];
+    let beta = ch[air::CH_BETA];
+    let g2 = gamma * gamma;
+    let q_byte = EF::from(row[CLASS]) + gamma * row[BYTE] + g2 * (row[UP] + F::TWO * row[IN64]);
+    let byte_term = (beta - q_byte).inverse() * row[CM];
+    let flags = (0..parser::NUM_ACTION_FLAGS)
+        .fold(F::ZERO, |acc, k| acc + F::from_u32(1 << k) * row[FLAGS + k]);
+    let eff_class = row[CLASS] + F::from_u32((parser::END_CLASS - parser::BAD) as u32) * row[ENDR];
+    let q_dfa = EF::from(row[STATE_ID])
+        + gamma * next_row[STATE_ID]
+        + g2 * (eff_class + F::from_u32(32) * flags);
+    let ck = (0..NUM_COLON_FLAGS).fold(F::ZERO, |acc, k| acc + row[COLON_FLAGS + k]);
+    let dfa_on = row[PH] - row[FH] * ck + row[ENDR] * row[FH];
+    let dfa_term = (beta - q_dfa).inverse() * dfa_on;
+    (byte_term, dfa_term)
 }
 
-/// A forged row: its new class bits and the shift added to its `BYTE`.
-type Edit = (usize, u32, F);
+/// A forged row: its new `(CLASS, UP, IN64)` and the shift added to its `BYTE`.
+type Edit = (usize, F, F, F, F);
 
 /// Forgeries against one honest trace, each checked with the aux trace an honest prover would build
 /// for the forged main trace.
@@ -208,7 +223,7 @@ struct Forger {
     aux: RowMajorMatrix<EF>,
     pv: Vec<F>,
     /// Per family and field part: forgeries tried and accepted, each also counted when every
-    /// edited byte stays one-hot.
+    /// edited byte stays in valid class range `0..18`.
     stats: std::collections::BTreeMap<(&'static str, &'static str), [usize; 4]>,
     accepted: Vec<(&'static str, Vec<Edit>)>,
 }
@@ -231,22 +246,26 @@ impl Forger {
         &self.main.values[r * WIDTH..(r + 1) * WIDTH]
     }
 
-    fn bits(&self, r: usize) -> u32 {
-        (0..parser::NUM_CLASS_BITS)
-            .map(|k| self.row(r)[IND + k].as_canonical_u32() << k)
-            .sum()
+    fn next_row(&self, r: usize) -> &[F] {
+        let n = (r + 1) % self.main.height();
+        self.row(n)
+    }
+
+    fn triple(&self, r: usize) -> (F, F, F) {
+        let row = self.row(r);
+        (row[CLASS], row[UP], row[IN64])
     }
 
     /// Starts `r` of the limb pairs: header bytes `r`, `r + 1` that form one 16-bit message limb,
     /// both read in `state`.
     fn pairs(&self, state: State) -> Vec<usize> {
-        let col = STATE + state as usize;
+        let sid = F::from_u32(state as u32);
         let starts: Vec<usize> = (0..self.main.height() - 1)
             .step_by(2)
             .filter(|&r| {
                 [r, r + 1]
                     .iter()
-                    .all(|&i| self.row(i)[PH] == F::ONE && self.row(i)[col] == F::ONE)
+                    .all(|&i| self.row(i)[PH] == F::ONE && self.row(i)[STATE_ID] == sid)
             })
             .collect();
         for &r in &starts {
@@ -257,55 +276,58 @@ impl Forger {
         starts
     }
 
-    /// Writes each edit's class bits and adds its shift to `BYTE`; returns the edits that undo it.
+    /// Writes each edit's `(CLASS, UP, IN64)` and adds its shift to `BYTE`; returns the undo edits.
     fn apply(&mut self, edits: &[Edit]) -> Vec<Edit> {
         let mut undo = Vec::with_capacity(edits.len());
-        for &(r, bits, shift) in edits {
-            undo.push((r, self.bits(r), -shift));
-            for k in 0..parser::NUM_CLASS_BITS {
-                self.main.values[r * WIDTH + IND + k] = F::from_bool(bits >> k & 1 == 1);
-            }
+        for &(r, cls, up, in64, shift) in edits {
+            let (oc, ou, oi) = self.triple(r);
+            undo.push((r, oc, ou, oi, -shift));
+            self.main.values[r * WIDTH + CLASS] = cls;
+            self.main.values[r * WIDTH + UP] = up;
+            self.main.values[r * WIDTH + IN64] = in64;
             self.main.values[r * WIDTH + BYTE] += shift;
         }
         undo.reverse();
         undo
     }
 
-    fn shift_log(&mut self, deltas: &[(usize, EF)], sign: EF) {
+    fn shift_logs(&mut self, deltas: &[(usize, EF, EF)], sign: EF) {
         let h = self.main.height();
-        for &(r, d) in deltas {
+        for &(r, db, dd) in deltas {
             for i in r + 1..h {
-                self.aux.values[i * AUX_WIDTH + A_LOG] += sign * d;
+                self.aux.values[i * AUX_WIDTH + A_LOG] += sign * db;
+                self.aux.values[i * AUX_WIDTH + A_DFA] += sign * dd;
             }
         }
     }
 
-    /// Records `edits` as accepted if every constraint holds on the forged main trace. Where only
-    /// the lookup reads the edited rows (values of fields the statement does not read), the forger
-    /// keeps the honest aux trace and moves the LogUp running sum after each edited row by the
-    /// change in its term, so only the closing row can object. Elsewhere (field names) a one-hot
-    /// forgery gets the whole aux trace rebuilt; a forgery that is not one-hot keeps the honest
-    /// aux trace with the same LogUp patch.
+    /// Records `edits` as accepted if every constraint holds on the forged main trace.
     fn attempt(&mut self, family: &'static str, edits: &[Edit]) {
         let h = self.main.height();
-        let other = STATE + State::OtherValue as usize;
-        let all_one_hot = edits.iter().all(|e| one_hot(e.1));
-        let rebuild = all_one_hot && edits.iter().any(|&(r, ..)| self.row(r)[other] != F::ONE);
-        let before: Vec<EF> = edits
+        let other = F::from_u32(State::OtherValue as u32);
+        let all_valid = edits
             .iter()
-            .map(|&(r, ..)| lookup_term(self.row(r)))
+            .all(|e| e.1.as_canonical_u32() < parser::NUM_CLASSES as u32);
+        let in_names = edits.iter().any(|&(r, ..)| self.row(r)[STATE_ID] != other);
+        let rebuild = all_valid && in_names;
+        let before: Vec<(EF, EF)> = edits
+            .iter()
+            .map(|&(r, ..)| lookup_terms(self.row(r), self.next_row(r)))
             .collect();
         let undo = self.apply(edits);
         let ok = if rebuild {
             let aux = DkimAir::new().generate_aux_trace(&self.main, &self.pv, &test_challenges());
             failures_in(&self.main, &aux, &self.pv, 0..h, 1).is_empty()
         } else {
-            let deltas: Vec<(usize, EF)> = edits
+            let deltas: Vec<(usize, EF, EF)> = edits
                 .iter()
                 .zip(&before)
-                .map(|(&(r, ..), &b)| (r, lookup_term(self.row(r)) - b))
+                .map(|(&(r, ..), &(bb, bd))| {
+                    let (ab, ad) = lookup_terms(self.row(r), self.next_row(r));
+                    (r, ab - bb, ad - bd)
+                })
                 .collect();
-            self.shift_log(&deltas, EF::ONE);
+            self.shift_logs(&deltas, EF::ONE);
             let mut near: Vec<usize> = edits
                 .iter()
                 .flat_map(|&(r, ..)| r - 1..r + 2)
@@ -313,92 +335,68 @@ impl Forger {
                 .collect();
             near.sort_unstable();
             near.dedup();
-            // Other rows read unchanged main values and `A_LOG` differences, which the patch
-            // keeps; only the closing row sees the moved sum against row 0.
             let ok = failures_in(&self.main, &self.aux, &self.pv, near, 1).is_empty();
-            self.shift_log(&deltas, EF::NEG_ONE);
+            self.shift_logs(&deltas, EF::NEG_ONE);
             ok
         };
         self.apply(&undo);
-        let part = if rebuild || edits.iter().any(|&(r, ..)| self.row(r)[other] != F::ONE) {
-            "names"
-        } else {
-            "values"
-        };
+        let part = if in_names { "names" } else { "values" };
         let s = self.stats.entry((family, part)).or_default();
         s[0] += 1;
-        s[1] += usize::from(all_one_hot);
+        s[1] += usize::from(all_valid);
         if ok {
             s[2] += 1;
-            s[3] += usize::from(all_one_hot);
+            s[3] += usize::from(all_valid);
             self.accepted.push((family, edits.to_vec()));
         }
     }
 
-    /// The limb pair edit that holds the former single-element keys `class bits + 2^19 BYTE` and
-    /// the limb: class bits `c_r - d` and `c_{r+1} + 256 d`, bytes shifted by `d / 2^19` and
-    /// `-256 d / 2^19`. `None` unless both are 19-bit patterns.
-    fn key_preserving(&self, r: usize, d: i64) -> Option<[Edit; 2]> {
-        let (hi, lo) = (
-            i64::from(self.bits(r)) - d,
-            i64::from(self.bits(r + 1)) + 256 * d,
-        );
-        let range = 0..1i64 << parser::NUM_CLASS_BITS;
-        if d == 0 || !range.contains(&hi) || !range.contains(&lo) {
+    /// A limb-pair edit that would hold a hypothetical packed base-field key `CLASS + 32*UP +
+    /// 64*IN64 + 128*BYTE` while preserving the 16-bit limb `256*BYTE_r + BYTE_{r+1}`.
+    fn packed_aliasing(&self, r: usize, d: i64) -> Option<[Edit; 2]> {
+        let pack = |row: usize| -> i64 {
+            let (c, u, i) = self.triple(row);
+            i64::from(c.as_canonical_u32())
+                + 32 * i64::from(u.as_canonical_u32())
+                + 64 * i64::from(i.as_canonical_u32())
+        };
+        let (hi, lo) = (pack(r) - d, pack(r + 1) + 256 * d);
+        if d == 0 || !(0..128).contains(&hi) || !(0..128).contains(&lo) {
             return None;
         }
-        let inv = F::from_u32(1 << parser::NUM_CLASS_BITS).inverse();
+        let unpack = |v: i64| -> (F, F, F) {
+            (
+                F::from_u32((v & 31) as u32),
+                F::from_u32(((v >> 5) & 1) as u32),
+                F::from_u32(((v >> 6) & 1) as u32),
+            )
+        };
+        let (c0, u0, i0) = unpack(hi);
+        let (c1, u1, i1) = unpack(lo);
+        let inv = F::from_u32(128).inverse();
         Some([
-            (r, hi as u32, int(d) * inv),
-            (r + 1, lo as u32, int(-256 * d) * inv),
+            (r, c0, u0, i0, int(d) * inv),
+            (r + 1, c1, u1, i1, int(-256 * d) * inv),
         ])
     }
 
-    /// Every `d` that [`Self::key_preserving`] accepts for the pair at `r`.
-    fn key_preserving_shifts(&self, r: usize) -> std::ops::RangeInclusive<i64> {
-        let (c0, c1) = (i64::from(self.bits(r)), i64::from(self.bits(r + 1)));
-        let top = (1i64 << parser::NUM_CLASS_BITS) - 1;
-        (c0 - top).max((-c1).div_euclid(256) + i64::from((-c1).rem_euclid(256) != 0))
-            ..=c0.min((top - c1).div_euclid(256))
+    /// A limb pair edit with arbitrary `(CLASS, UP, IN64)` and a shift of `delta` on the high
+    /// byte, `-256 * delta` on the low byte, which holds the 16-bit message limb.
+    fn limb_preserving(r: usize, delta: F, hi: (F, F, F), lo: (F, F, F)) -> [Edit; 2] {
+        [
+            (r, hi.0, hi.1, hi.2, delta),
+            (r + 1, lo.0, lo.1, lo.2, -F::from_u32(256) * delta),
+        ]
     }
 
-    /// A limb pair edit with any class bits and a shift of `delta` on the high byte, `-256 delta`
-    /// on the low byte, which holds the limb.
-    fn limb_preserving(r: usize, delta: F, hi: u32, lo: u32) -> [Edit; 2] {
-        [(r, hi, delta), (r + 1, lo, -F::from_u32(256) * delta)]
-    }
-
-    /// A key-preserving edit of the pair at `r`: towards a random one-hot high byte where that is
-    /// one, else by a random shift in its range; a limb-preserving edit by a random field shift if
-    /// the pair has no key-preserving edit.
     fn random_pair(&self, r: usize, rng: &mut Rng) -> [Edit; 2] {
-        let toward = i64::from(self.bits(r)) - i64::from(rng.one_hot());
-        let range = self.key_preserving_shifts(r);
-        let (lo, n) = (
-            *range.start(),
-            (range.end() - range.start() + 1).max(1) as usize,
-        );
-        let any = lo + rng.below(n) as i64;
-        self.key_preserving(r, toward)
-            .or_else(|| self.key_preserving(r, any))
-            .unwrap_or_else(|| Self::limb_preserving(r, rng.field(), rng.one_hot(), rng.one_hot()))
+        Self::limb_preserving(r, rng.field(), rng.valid_triple(), rng.valid_triple())
     }
 }
 
-/// The byte-class lookup binds each header byte's parser classes to the hashed byte, so no forger
-/// can relabel the bytes of a hashed limb. Every forgery below holds each 16-bit message limb, so
-/// only the lookup (and the parser, for the new classes) can object:
-///
-/// - `exhaustive`: on sampled limb pairs in fields the statement does not read, every shift that
-///   holds the former single-element keys `class bits + 2^19 BYTE`. Holding a key fixes
-///   `BYTE` up to an integer multiple of `2^-19`, so these are all of that encoding's forgeries on
-///   those pairs, over the whole field.
-/// - `structured`: shifts `d = 2^a - 2^b`, which keep both bytes one-hot, and a few others, on every
-///   limb pair in those values and in field names (whose bytes the field-name RLC reads).
-/// - `random`: a uniformly random field shift with random class bits, one-hot or not.
-/// - `chain`: two to four adjacent limb pairs at once, across limb and word boundaries. A limb's
-///   two bytes are the only edits that hold it, so a multi-byte edit that holds every limb is a
-///   set of pair edits.
+/// The byte-class lookup binds `(CLASS, BYTE, UP, IN64)` with separate coefficients of
+/// `(1, gamma, gamma^2)` and boolean-pinned `(UP, IN64)`, so no forger can relabel the bytes of a
+/// hashed limb. Every forgery below holds each 16-bit message limb.
 #[test]
 fn rejects_byte_class_aliasing() {
     let mut f = Forger::new(0);
@@ -412,26 +410,34 @@ fn rejects_byte_class_aliasing() {
         names.len()
     );
 
+    // Exhaustive shifts against a hypothetical base-field packing on sampled pairs.
     for i in 0..4 {
         let r = other[i * (other.len() - 1) / 3];
-        for d in f.key_preserving_shifts(r) {
-            if let Some(e) = f.key_preserving(r, d) {
+        for d in -127..=127 {
+            if let Some(e) = f.packed_aliasing(r, d) {
                 f.attempt("exhaustive", &e);
             }
         }
     }
 
-    let mut shifts = vec![-256i64, -64, -16, -2, 1, 2, 16, 256];
-    for a in 0..10 {
-        for b in 0..10 {
-            if a != b {
-                shifts.push((1 << a) - (1 << b));
-            }
-        }
-    }
+    // Structured relabels on every pair: try every target class 0..17 with zero and nonzero byte
+    // shifts, plus carry-aliasing shifts of `CLASS` by ±32 and ±64.
     for &r in other.iter().chain(&names) {
-        for &d in &shifts {
-            if let Some(e) = f.key_preserving(r, d) {
+        let (c0, u0, i0) = f.triple(r);
+        let (c1, u1, i1) = f.triple(r + 1);
+        for d in [-64i64, -32, -1, 1, 32, 64] {
+            let e =
+                Forger::limb_preserving(r, int(d), (c0 - int(d), u0, i0), (c1 + int(d), u1, i1));
+            f.attempt("structured", &e);
+        }
+        for target_c in 0..parser::NUM_CLASSES as u32 {
+            if F::from_u32(target_c) != c0 {
+                let e = Forger::limb_preserving(
+                    r,
+                    F::ZERO,
+                    (F::from_u32(target_c), u0, i0),
+                    (c1, u1, i1),
+                );
                 f.attempt("structured", &e);
             }
         }
@@ -440,9 +446,9 @@ fn rejects_byte_class_aliasing() {
     for &r in other.iter().chain(&names) {
         for j in 0..4 {
             let (hi, lo) = if j % 2 == 0 {
-                (rng.one_hot(), rng.one_hot())
+                (rng.valid_triple(), rng.valid_triple())
             } else {
-                (rng.pattern(), rng.pattern())
+                (rng.any_triple(), rng.any_triple())
             };
             let e = Forger::limb_preserving(r, rng.field(), hi, lo);
             f.attempt("random", &e);
@@ -465,13 +471,13 @@ fn rejects_byte_class_aliasing() {
         }
     }
 
-    for ((family, part), [tried, one_hot, accepted, accepted_one_hot]) in &f.stats {
+    for ((family, part), [tried, valid, accepted, accepted_valid]) in &f.stats {
         eprintln!(
-            "{family} ({part}): {accepted} of {tried} accepted; one-hot {accepted_one_hot} of {one_hot}"
+            "{family} ({part}): {accepted} of {tried} accepted; valid-class {accepted_valid} of {valid}"
         );
     }
-    let one_hot: usize = f.stats.values().map(|s| s[1]).sum();
-    assert!(one_hot > 0, "no one-hot forgery");
+    let valid: usize = f.stats.values().map(|s| s[1]).sum();
+    assert!(valid > 0, "no valid-class forgery");
     assert!(
         f.accepted.is_empty(),
         "accepted {} forgeries: {:?}",
@@ -480,25 +486,19 @@ fn rejects_byte_class_aliasing() {
     );
 }
 
-/// One-cell edits of the byte lane that a byte-class lookup must reject on its own, from an
-/// independent review: a relabelled padding byte and `0x80` end byte, the upper-case bit flipped on
-/// a lower-case letter in each parser state that reads letters, a second class bit, and an
-/// unbalanced multiplicity. Each is checked with the aux trace rebuilt for the edited trace.
+/// One-cell edits of the byte and DFA lanes that the lookups must reject on their own: a
+/// relabelled padding byte and `0x80` end byte, `UP` / `IN64` / `CLASS` mutated on a lower-case
+/// letter in five parser states, and unbalanced multiplicities on both tables.
 #[test]
 fn rejects_single_cell_relabels() {
     let (_, main, pv) = honest(0);
-    let set_bits = |m: &mut RowMajorMatrix<F>, r: usize, bits: u32| {
-        for k in 0..parser::NUM_CLASS_BITS {
-            m.values[r * WIDTH + IND + k] = F::from_bool(bits >> k & 1 == 1);
-        }
-    };
     let in_h = |col: usize| rows_where(&main, |x| x[col] == F::ONE && x[FH] == F::ONE)[0];
     let mut cases: Vec<(String, RowMajorMatrix<F>)> = Vec::new();
     let mut m = main.clone();
-    set_bits(&mut m, in_h(ZR), 1 << parser::OK);
+    m.values[in_h(ZR) * WIDTH + CLASS] = F::from_u32(parser::OK as u32);
     cases.push(("padding byte relabelled OK".into(), m));
     let mut m = main.clone();
-    set_bits(&mut m, in_h(ENDR), 1 << parser::CR);
+    m.values[in_h(ENDR) * WIDTH + CLASS] = F::from_u32(parser::CR as u32);
     cases.push(("0x80 end byte relabelled CR".into(), m));
     for state in [
         State::OtherValue,
@@ -507,29 +507,145 @@ fn rejects_single_cell_relabels() {
         State::AngleDomain,
         State::ValD,
     ] {
-        let col = STATE + state as usize;
+        let sid = F::from_u32(state as u32);
         let r = rows_where(&main, |x| {
             x[PH] == F::ONE
-                && x[col] == F::ONE
+                && x[STATE_ID] == sid
                 && (u32::from(b'a')..=u32::from(b'z')).contains(&x[BYTE].as_canonical_u32())
         })
         .first()
         .copied()
         .unwrap_or_else(|| panic!("no lower-case letter read in {state:?}"));
-        for (what, k) in [
-            ("upper-case bit", parser::UP),
-            ("BAD as a second class", parser::BAD),
+        for (what, col, val) in [
+            ("upper-case bit", UP, F::ONE - main.values[r * WIDTH + UP]),
+            ("in64 bit", IN64, F::ONE - main.values[r * WIDTH + IN64]),
+            ("CLASS set to BAD", CLASS, F::from_u32(parser::BAD as u32)),
+            (
+                "CLASS shifted by 32",
+                CLASS,
+                main.values[r * WIDTH + CLASS] + F::from_u32(32),
+            ),
         ] {
             let mut m = main.clone();
-            m.values[r * WIDTH + IND + k] = F::ONE - m.values[r * WIDTH + IND + k];
-            cases.push((format!("{what} flipped in {state:?}"), m));
+            m.values[r * WIDTH + col] = val;
+            cases.push((format!("{what} in {state:?}"), m));
         }
     }
     let mut m = main.clone();
     m.values[7 * WIDTH + MULT] += F::ONE;
-    cases.push(("multiplicity + 1".into(), m));
+    cases.push(("byte multiplicity + 1".into(), m));
+    let mut m = main.clone();
+    m.values[7 * WIDTH + DFA_MULT] += F::ONE;
+    cases.push(("dfa multiplicity + 1".into(), m));
     for (what, m) in cases {
         assert_rejects(&m, &pv, &what);
+    }
+}
+
+/// Structured and random forgeries against the period-512 DFA LogUp table and its packed
+/// `eff_class + 32 * flags` key: carry aliasing between `CLASS` and `flags`, non-boolean flags,
+/// invalid `(state, class)` transitions, non-DKIM `endh` states, non-zero flags on idle `H` rows,
+/// `CC` on non-`H` rows, `LASTB` on non-chain rows, and random state/flag mutations.
+#[test]
+fn rejects_dfa_aliasing() {
+    let (_, main, pv) = honest(0);
+    let mut rng = Rng(0xdfa5_eed1);
+    let ph_rows = rows_where(&main, |r| {
+        r[PH] == F::ONE && (0..NUM_COLON_FLAGS).all(|k| r[COLON_FLAGS + k] == F::ZERO)
+    });
+    let r = ph_rows[20];
+    // 1. Carry aliasing between `CLASS` and `flags` (`eff_class + 32 * flags` held constant!).
+    for delta in [-32i64, 32] {
+        let mut m = main.clone();
+        // Flip bit 0 (`AA`) and compensate in `CLASS` by `±32` so `q_dfa` is IDENTICAL!
+        let aa_was = m.values[r * WIDTH + AA] == F::ONE;
+        let shift = if aa_was { 32i64 } else { -32i64 };
+        let _ = delta;
+        m.values[r * WIDTH + AA] = F::from_bool(!aa_was);
+        m.values[r * WIDTH + CLASS] += int(shift);
+        assert_rejects(&m, &pv, "CLASS/AA carry alias holding q_dfa");
+    }
+    // 2. Non-boolean action flags (trying to forge `flags` via out-of-range flag values).
+    for (what, col) in [("AA=2", AA), ("TOK_LO=2", TOK_LO), ("TAG_D=2", TAG_D)] {
+        let mut m = main.clone();
+        m.values[r * WIDTH + col] = F::TWO;
+        assert_rejects(&m, &pv, what);
+    }
+    // 3. Invalid transitions: `(Name, COLON)` with `ck = 0` (must not exist in DFA table).
+    let colon_row = rows_where(&main, |x| x[C_FANG] == F::ONE)[0];
+    {
+        let mut m = main.clone();
+        m.values[colon_row * WIDTH + C_FANG] = F::ZERO;
+        assert_rejects(&m, &pv, "(Name, COLON) routed to DFA with ck=0");
+    }
+    // 4. Ending `H` (`endh` row) in non-DKIM states (`Name`, `OtherValue`, `Subject`).
+    let endh_row = rows_where(&main, |x| x[ENDR] == F::ONE && x[FH] == F::ONE)[0];
+    for bad_state in [
+        State::Name,
+        State::OtherValue,
+        State::Subject,
+        State::AngleEnd,
+    ] {
+        let mut m = main.clone();
+        m.values[endh_row * WIDTH + STATE_ID] = F::from_u32(bad_state as u32);
+        assert_rejects(&m, &pv, &format!("endh in {bad_state:?}"));
+    }
+    // 5. Non-zero action flags on an idle row of `H` (`fh == 1, ph == 0, endh == 0`).
+    let idle_h = rows_where(&main, |x| {
+        x[FH] == F::ONE && x[PH] == F::ZERO && x[ENDR] == F::ZERO
+    })[5];
+    for (what, col) in [
+        ("idle_h AA=1", AA),
+        ("idle_h TAG_D=1", TAG_D),
+        ("idle_h CHK_DOM=1", CHK_DOM),
+        ("idle_h CC=1", CC),
+    ] {
+        let mut m = main.clone();
+        m.values[idle_h * WIDTH + col] = F::ONE;
+        assert_rejects(&m, &pv, what);
+    }
+    // 6. `CC = 1` on a non-`H` row (`fh == 0`).
+    let non_h = rows_where(&main, |x| x[FS] == F::ONE)[10];
+    {
+        let mut m = main.clone();
+        m.values[non_h * WIDTH + CC] = F::ONE;
+        assert_rejects(&m, &pv, "CC=1 on non-H row");
+    }
+    // 7. `LASTB = 1` on a non-chain row (row 255 of a padding block).
+    let pad_bnd = rows_where(&main, |x| {
+        x[FS] + x[FH] + x[FC] + x[FN] + x[KS] + x[KQ] + x[KM] == F::ZERO
+    })
+    .into_iter()
+    .find(|&i| i % BLOCK == BLOCK - 1)
+    .expect("padding block boundary row");
+    {
+        let mut m = main.clone();
+        m.values[pad_bnd * WIDTH + LASTB] = F::ONE;
+        assert_rejects(&m, &pv, "LASTB=1 on non-chain row");
+    }
+    // 8. Random `(STATE_ID, next STATE_ID, flags)` mutations on `PH` rows.
+    for _ in 0..32 {
+        let row = ph_rows[rng.below(ph_rows.len())];
+        let mut m = main.clone();
+        let new_s = F::from_u32(rng.below(parser::NUM_STATES + 5) as u32);
+        let new_n = F::from_u32(rng.below(parser::NUM_STATES + 5) as u32);
+        if new_s == m.values[row * WIDTH + STATE_ID]
+            && new_n == m.values[(row + 1) * WIDTH + STATE_ID]
+        {
+            continue;
+        }
+        m.values[row * WIDTH + STATE_ID] = new_s;
+        m.values[(row + 1) * WIDTH + STATE_ID] = new_n;
+        let bit = rng.below(parser::NUM_ACTION_FLAGS);
+        m.values[row * WIDTH + FLAGS + bit] = F::ONE - m.values[row * WIDTH + FLAGS + bit];
+        assert_rejects(&m, &pv, "random DFA mutation");
+    }
+    // 9. Unbalanced DFA multiplicity (-1).
+    {
+        let mut m = main.clone();
+        let nonzero = rows_where(&main, |x| x[DFA_MULT] != F::ZERO)[0];
+        m.values[nonzero * WIDTH + DFA_MULT] -= F::ONE;
+        assert_rejects(&m, &pv, "dfa multiplicity - 1");
     }
 }
 
@@ -568,20 +684,25 @@ fn rejects_witness_mutations() {
         m
     };
     let ph = rows_where(&main, |r| r[PH] == F::ONE);
-    // A header byte flip (class bits kept consistent with the new byte).
+    // A header byte flip (class/up/in64 kept consistent with the new byte).
     let r = ph[200];
     let b = main.values[r * WIDTH + BYTE].as_canonical_u32() as u8 ^ 1;
-    let mut cells = vec![(r, BYTE, F::from_u8(b))];
-    for k in 0..parser::NUM_CLASS_BITS {
-        cells.push((r, IND + k, F::from_u32((parser::class_bits(b) >> k) & 1)));
-    }
+    let cells = [
+        (r, BYTE, F::from_u8(b)),
+        (r, CLASS, F::from_u32(parser::class_of(b) as u32)),
+        (r, UP, F::from_bool(b.is_ascii_uppercase())),
+        (r, IN64, F::from_bool(b < 64)),
+    ];
     assert_rejects(&set(&cells), &pv, "header byte flip");
     // The From colon treated as an unread field: no From address is bound.
-    let from_colon = rows_where(&main, |r| r[AI] == F::ONE)[0];
-    let mut m = set(&[(from_colon, AI, F::ZERO)]);
+    let from_colon = rows_where(&main, |r| r[C_FANG] == F::ONE || r[C_FBARE] == F::ONE)[0];
+    let mut m = set(&[
+        (from_colon, C_FANG, F::ZERO),
+        (from_colon, C_FBARE, F::ZERO),
+        (from_colon, C_OTHER, F::ONE),
+    ]);
     for row in from_colon + 1..ph[ph.iter().position(|&x| x == from_colon).unwrap() + 1] + 1 {
-        m.values[row * WIDTH + STATE + State::AngleDisplay as usize] = F::ZERO;
-        m.values[row * WIDTH + STATE + State::OtherValue as usize] = F::ONE;
+        m.values[row * WIDTH + STATE_ID] = F::from_u32(State::OtherValue as u32);
     }
     assert_rejects(&m, &pv, "From skipped");
     // Bad padding: the 0x80 byte replaced.
@@ -829,15 +950,28 @@ fn rejects_from_address_class_mutations() {
     ];
     for (k, state) in [(0, State::AngleLocal), (1, State::BareLocal)] {
         let (_, main, pv) = honest(k);
-        let in_local = |r: &[F]| r[STATE + state as usize] == F::ONE;
+        let sid = F::from_u32(state as u32);
+        let in_local = |r: &[F]| r[STATE_ID] == sid;
         let rows = rows_where(&main, in_local);
         let r = rows[1];
         assert!(rows.contains(&(r + 1)), "{state:?}: mid-address row");
         let with_byte = |b: u8| {
             let mut m = main.clone();
             m.values[r * WIDTH + BYTE] = F::from_u8(b);
-            for c in 0..parser::NUM_CLASS_BITS {
-                m.values[r * WIDTH + IND + c] = F::from_u32((parser::class_bits(b) >> c) & 1);
+            m.values[r * WIDTH + CLASS] = F::from_u32(parser::class_of(b) as u32);
+            m.values[r * WIDTH + UP] = F::from_bool(b.is_ascii_uppercase());
+            m.values[r * WIDTH + IN64] = F::from_bool(b < 64);
+            // Update `MULT` and `DFA_MULT` when the new byte still takes the same valid transition,
+            // so the control fails only SHA-256 / commitment / byte-lane bindings, not the lookups.
+            let old_b = main.values[r * WIDTH + BYTE].as_canonical_u32() as u8;
+            m.values[usize::from(old_b) * WIDTH + MULT] -= F::ONE;
+            m.values[usize::from(b) * WIDTH + MULT] += F::ONE;
+            if let (Some(old_idx), Some(new_idx)) = (
+                parser::dfa_step_index(state, parser::class_of(old_b)),
+                parser::dfa_step_index(state, parser::class_of(b)),
+            ) {
+                m.values[old_idx * WIDTH + DFA_MULT] -= F::ONE;
+                m.values[new_idx * WIDTH + DFA_MULT] += F::ONE;
             }
             failures(&m, &pv, usize::MAX)
                 .into_iter()
@@ -877,9 +1011,102 @@ fn parser_tag_fws() {
         };
         assert!(dkim(&run, parser::State::ValD) > 0 && dkim(&run, parser::State::ValS) > 0);
     }
-    for bad in ["l = 5; h=", "l =5; h=", "l= 5; h=", "d = evil.test; h="] {
+    for bad in [
+        "l = 5; h=",
+        "l =5; h=",
+        "l= 5; h=",
+        " l=10; h=",
+        "d = evil.test; h=",
+    ] {
         let hdr = edit(h, " h=", &format!(" {bad}"));
+        assert!(parser::run(&hdr).is_err(), "{bad} accepted by parser::run");
         assert!(derive_header(&f, hdr).is_err(), "{bad} accepted");
+    }
+}
+
+/// Regression: two spaces before `l=` (`;  l=10;`) must be rejected by both `parser::run` and the
+/// AIR itself (no choice of states in `TagStart` on `SP, SP, l, =` passes the DFA lookup).
+#[test]
+fn rejects_double_space_before_l_tag() {
+    let (f, main, pv) = honest(0);
+    let bad = edit(&f.input.header, " h=", "  l=10; h=");
+    assert!(parser::run(&bad).is_err(), "`;  l=10;` accepted by parser");
+    let ts_id = F::from_u32(State::TagStart as u32);
+    let r = rows_where(&main, |row| {
+        row[PH] == F::ONE && row[STATE_ID] == ts_id && row[BYTE] == F::from_u8(b' ')
+    })
+    .into_iter()
+    .find(|&r| (0..4).all(|k| main.values[(r + k) * WIDTH + PH] == F::ONE))
+    .expect("TagStart SP row with 4 PH rows");
+    let set_seq = |bytes: [u8; 4], states: [State; 5]| {
+        let mut m = main.clone();
+        // Decrement old byte/DFA multiplicities on `r..r+4`.
+        for k in 0..4 {
+            let old_b = m.values[(r + k) * WIDTH + BYTE].as_canonical_u32() as u8;
+            let old_s = parser::ALL_STATES
+                [m.values[(r + k) * WIDTH + STATE_ID].as_canonical_u32() as usize];
+            m.values[usize::from(old_b) * WIDTH + MULT] -= F::ONE;
+            if let Some(idx) = parser::dfa_step_index(old_s, parser::class_of(old_b)) {
+                m.values[idx * WIDTH + DFA_MULT] -= F::ONE;
+            }
+        }
+        for (k, &b) in bytes.iter().enumerate() {
+            m.values[(r + k) * WIDTH + BYTE] = F::from_u8(b);
+            m.values[(r + k) * WIDTH + CLASS] = F::from_u32(parser::class_of(b) as u32);
+            m.values[(r + k) * WIDTH + UP] = F::from_bool(b.is_ascii_uppercase());
+            m.values[(r + k) * WIDTH + IN64] = F::from_bool(b < 64);
+            m.values[usize::from(b) * WIDTH + MULT] += F::ONE;
+            for j in 0..parser::NUM_ACTION_FLAGS {
+                m.values[(r + k) * WIDTH + FLAGS + j] = F::ZERO;
+            }
+            if let Some(st) = parser::step(states[k], parser::class_of(b))
+                && st.next == states[k + 1]
+            {
+                let fl = parser::step_flags(st);
+                for j in 0..parser::NUM_ACTION_FLAGS {
+                    m.values[(r + k) * WIDTH + FLAGS + j] = F::from_u32((fl >> j) & 1);
+                }
+                let idx = parser::dfa_step_index(states[k], parser::class_of(b)).unwrap();
+                m.values[idx * WIDTH + DFA_MULT] += F::ONE;
+            }
+        }
+        for (k, &s) in states.iter().enumerate() {
+            m.values[(r + k) * WIDTH + STATE_ID] = F::from_u32(s as u32);
+        }
+        m
+    };
+    let all_fails = |m: &RowMajorMatrix<F>| -> std::collections::BTreeSet<String> {
+        failures(m, &pv, usize::MAX)
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect()
+    };
+    // Valid control: `;  x=` stays in TagStart on both spaces, then enters Tag on `x` and `=`,
+    // satisfying both `A_LOG` and `A_DFA` (only SHA-256 byte-lane bindings fail).
+    let control = all_fails(&set_seq(
+        [b' ', b' ', b'x', b'='],
+        [
+            State::TagStart,
+            State::TagStart,
+            State::TagStart,
+            State::Tag,
+            State::Tag,
+        ],
+    ));
+    // Every attempted state path on `;  l=` must fail a DFA constraint not failed by the control.
+    for s1 in [State::TagStart, State::Tag] {
+        for s2 in [State::TagStart, State::Tag] {
+            for s3 in [State::PendL, State::Tag, State::TagStart] {
+                for s4 in [State::Tag, State::PendL, State::TagStart] {
+                    let m = set_seq([b' ', b' ', b'l', b'='], [State::TagStart, s1, s2, s3, s4]);
+                    let got = all_fails(&m);
+                    assert!(
+                        got.difference(&control).next().is_some(),
+                        "`;  l=` path [{s1:?}, {s2:?}, {s3:?}, {s4:?}] escaped DFA constraints"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -1219,13 +1446,14 @@ fn mze_dkim_witnesses_match() {
 /// The challenge phase's degrees, read off the emitted constraints: recurrences multiply an aux cell
 /// by at most `gamma^32` (the RSA and digest word packing), the canonicalization check multiplies
 /// three copies of the token (`(t - rlc(v))` over the three `c=` values), the largest aux-free
-/// term is `gamma^261` (the digest's place in EM), and the lookup has two fractions per row.
+/// term is `gamma^261` (the digest's place in EM), and each LogUp constraint has two quadratic
+/// fractions in `(beta, gamma)` per row (`lookup_fractions = 4`).
 #[test]
 fn aux_soundness_follows_the_constraints() {
     let d = Degrees::of(&DkimAir::new(), &public::challenge_value_degree);
     assert_eq!(
         (d.step, d.constant, d.lookup_fractions),
-        (32, 261, 2),
+        (32, 261, 4),
         "{d:?}"
     );
     assert_eq!(
@@ -1236,7 +1464,7 @@ fn aux_soundness_follows_the_constraints() {
     let (checks, lookup) = d.identities(LOG_HEIGHT);
     assert_eq!(
         (checks, lookup),
-        (3 * (261 + (32 << LOG_HEIGHT)), 4 << LOG_HEIGHT)
+        (3 * (261 + (32 << LOG_HEIGHT)), 8 << LOG_HEIGHT)
     );
     let bits = d.bits(LOG_HEIGHT);
     assert!((133.0..134.0).contains(&bits), "{bits}");

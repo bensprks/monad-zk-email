@@ -2,6 +2,7 @@
 pragma solidity ^0.8.30;
 
 import {EF5, KoalaBear5} from "monad-pq-zk/fields/KoalaBear5.sol";
+import {BasePolyEval} from "monad-pq-zk/stark/BasePolyEval.sol";
 import {UniStarkVerifier} from "monad-pq-zk/stark/UniStarkVerifier.sol";
 import {IDkimEmailVerifier} from "../interfaces/IDkimEmailVerifier.sol";
 import {DkimNames} from "../lib/DkimNames.sol";
@@ -43,35 +44,39 @@ abstract contract DkimChallengeValues is UniStarkVerifier, IDkimEmailVerifier {
         returns (EF5[] memory values)
     {
         if (pv.length != NUM_PUBLIC) revert NonCanonicalPublicInput();
-        EF5 gamma = challenges[0];
         // Limbs below 2^11 are what the RSA chip's no-wraparound bound assumes; a 2048-bit modulus
         // has a top limb of 2 or 3, and an RSA modulus is odd.
-        EF5 n = KoalaBear5.ZERO;
-        for (uint256 j = LIMBS; j > 0; --j) {
-            uint256 limb = pv[j - 1];
-            // forge-lint: disable-next-line(require-revert-in-loop)
-            if (limb >= 1 << 11) revert NonCanonicalPublicInput();
-            n = n.mul(gamma).add(EF5.wrap(limb));
+        uint256 badLimb;
+        for (uint256 j = 0; j < LIMBS; ++j) {
+            badLimb |= pv[j] >> 11;
         }
-        if (pv[LIMBS - 1] < 2 || pv[LIMBS - 1] > 3 || pv[0] & 1 == 0) revert NonCanonicalPublicInput();
+        if (badLimb != 0 || pv[LIMBS - 1] < 2 || pv[LIMBS - 1] > 3 || pv[0] & 1 == 0) {
+            revert NonCanonicalPublicInput();
+        }
         // The AIR pins digest limbs only modulo 2^32 (two limbs per word); 16-bit limbs make them
         // canonical.
+        uint256 badDigest;
         for (uint256 k = OFF_DIGESTS; k < NUM_PUBLIC; ++k) {
-            // forge-lint: disable-next-line(require-revert-in-loop)
-            if (pv[k] >= 1 << 16) revert NonCanonicalPublicInput();
+            badDigest |= pv[k] >> 16;
         }
+        if (badDigest != 0) revert NonCanonicalPublicInput();
+        BasePolyEval.Powers memory t = BasePolyEval.powers(challenges[0], 16);
         values = new EF5[](3);
-        values[0] = n;
-        values[1] = _nameRlc(pv, OFF_DOMAIN, gamma);
-        values[2] = _nameRlc(pv, OFF_SELECTOR, gamma);
+        values[0] = BasePolyEval.evalWords(t, pv, 0, LIMBS);
+        values[1] = _nameRlc(pv, OFF_DOMAIN, t);
+        values[2] = _nameRlc(pv, OFF_SELECTOR, t);
     }
 
     /// @dev Horner RLC (seeded with 1) of a name field: `len` in 1..63, then 21 elements of three
     ///      big-endian bytes each, every byte below `len` in `DkimNames.ALLOWED`, zero beyond `len`.
-    function _nameRlc(uint256[] memory pv, uint256 off, EF5 gamma) private pure returns (EF5 acc) {
+    function _nameRlc(uint256[] memory pv, uint256 off, BasePolyEval.Powers memory t)
+        private
+        pure
+        returns (EF5)
+    {
         uint256 len = pv[off];
         if (len == 0 || len > MAX_NAME) revert NonCanonicalPublicInput();
-        acc = KoalaBear5.ONE;
+        uint256[] memory rev = new uint256[](len);
         for (uint256 e = 0; e < NAME_ELEMS; ++e) {
             uint256 v = pv[off + 1 + e];
             // forge-lint: disable-next-line(require-revert-in-loop)
@@ -82,11 +87,12 @@ abstract contract DkimChallengeValues is UniStarkVerifier, IDkimEmailVerifier {
                 if (i < len) {
                     // forge-lint: disable-next-line(require-revert-in-loop)
                     if ((DkimNames.ALLOWED >> byteVal) & 1 == 0) revert NonCanonicalPublicInput();
-                    acc = acc.mul(gamma).add(EF5.wrap(byteVal));
+                    rev[len - 1 - i] = byteVal;
                 } else if (byteVal != 0) {
                     revert NonCanonicalPublicInput();
                 }
             }
         }
+        return BasePolyEval.pow(t, len).add(BasePolyEval.evalWords(t, rev, 0, len));
     }
 }

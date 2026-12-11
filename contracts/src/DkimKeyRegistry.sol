@@ -201,18 +201,19 @@ contract DkimKeyRegistry {
     ///         `Mode.Registry` and a stored, unrevoked key otherwise. While the account pins or
     ///         overrides any slot, it accepts no slot without a pin or override.
     function setPolicy(bytes32 slotId, Mode mode, bytes32 keyHash) external {
-        bool was = _policies[msg.sender][slotId].mode != Mode.Registry;
-        bool restricted = mode != Mode.Registry;
-        if (restricted && !was) ++restrictedSlots[msg.sender];
-        else if (was && !restricted) --restrictedSlots[msg.sender];
+        Policy storage p = _policies[msg.sender][slotId];
+        bool was = p.mode != Mode.Registry;
         if (mode == Mode.Registry) {
             if (keyHash != bytes32(0)) revert UnknownKey();
+            if (was) --restrictedSlots[msg.sender];
             delete _policies[msg.sender][slotId];
         } else {
             Key storage k = _keys[keyHash];
             if (k.pointer == address(0)) revert UnknownKey();
             if (k.revoked) revert KeyIsRevoked();
-            _policies[msg.sender][slotId] = Policy(mode, keyHash);
+            if (!was) ++restrictedSlots[msg.sender];
+            p.mode = mode;
+            p.keyHash = keyHash;
         }
         emit PolicySet(msg.sender, slotId, mode, keyHash);
     }

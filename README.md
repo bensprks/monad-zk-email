@@ -79,21 +79,22 @@ Details: [design](docs/design.md) · [threat model](docs/threat-model.md) ·
 ## Gas (Monad, charged = gas limit)
 
 Measured on `anvil --network monad`, including an email `request` that runs
-the real DKIM proof verifier (`DkimEmail100Verifier`, 100-bit, 116–118 KB
-proofs) on DKIM-signed test emails. That is the gas-cheapest profile; it
-misses the 10 s desktop-browser proving target (13.87 s), and `lb6 q26`
-(9.24M gas, 9.11–9.51 s) is the browser-viable one ([docs/gas.md](docs/gas.md)).
+the real DKIM proof verifier (`DkimEmail100Verifier`, 100-bit, 113–115 KB
+proofs) on DKIM-signed test emails. That default profile (`lb7 q22`) clears
+the 10 s desktop-browser proving target (8.26 s on 4 Web Workers, 5.82 s on
+16); `lb6 q26` (8.62M gas for `verify`) proves in 4.36 s / 3.04 s
+([docs/gas.md](docs/gas.md)).
 A leanSPHINCS-signed transaction is charged its EIP-7623 calldata floor on
 this node, which exceeds its execution plus standard calldata cost. Full
 table in [docs/gas.md](docs/gas.md).
 
 | operation | charged gas |
 |---|---:|
-| email `request` (enrol or recover), real DKIM verifier | 8.87M |
-| DKIM proof verification alone (`DkimEmail100Verifier.verify`) | 8.62M |
-| `execute` after the timelock: recovery / enrolment | 123k / 140k |
+| email `request` (enrol or recover), real DKIM verifier | 8.30M |
+| DKIM proof verification alone (`DkimEmail100Verifier.verify`) | 8.05M |
+| `execute` after the timelock: recovery / enrolment | 123k / 141k |
 | account signature check, real leanSPHINCS signature: execution / charged | 95.7k / 250k |
-| user operation, 1-wei transfer, real 5,682-byte signature: charged (execution) | 255k (130k) |
+| user operation, 1-wei transfer, real 5,682-byte signature: charged (execution) | 255k (129k) |
 | registry `proposeKey` (new modulus) | 201k |
 
 ## Requirements

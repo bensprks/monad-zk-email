@@ -2,63 +2,63 @@
   "air": "DkimAir",
   "challenges": {
     "alpha": [
-      796562492,
-      1438504811,
-      322053475,
-      792662825,
-      1241245577
+      1773559232,
+      1277264756,
+      1980073831,
+      157376446,
+      2048676993
     ],
     "aux": [
       [
-        1489259726,
-        1419684122,
-        1371419959,
-        1837142588,
-        2118164128
+        1574818676,
+        686708054,
+        1240152794,
+        1848887327,
+        824754436
       ],
       [
-        1342285044,
-        517264970,
-        1449180638,
-        1740216157,
-        464040196
+        92519630,
+        614271331,
+        1643795173,
+        1219134917,
+        1409023936
       ]
     ],
     "challenge_values": [
       [
-        1628515960,
-        2125616015,
-        755994913,
-        643441029,
-        1331993667
+        710468205,
+        202970576,
+        1952241758,
+        600632342,
+        1144424731
       ],
       [
-        114254732,
-        1913733303,
-        257315686,
-        1317993739,
-        223523912
+        1339861748,
+        2072253811,
+        1659012702,
+        520648008,
+        2113309233
       ],
       [
-        2012087739,
-        580387103,
-        481779070,
-        495768225,
-        69288595
+        1431537990,
+        116118154,
+        2111086793,
+        1602098675,
+        1825642206
       ]
     ],
     "zeta": [
-      1070134284,
-      1691540295,
-      129168131,
-      1633650806,
-      478639720
+      871297047,
+      272945738,
+      719625476,
+      1380526660,
+      1831690311
     ]
   },
   "command": "mze-prove --log-blowup 1 --queries 2 --max-log-arity 3 --log-final-poly 2 --query-pow 8 --ood-pow 8 --batch-pow 8 --commit-pow 8 --proofs 2 --seed 7 --contract-name DkimEmailTestVerifier --hook-import ../../src/verifier/DkimChallengeValues.sol",
   "config": {
-    "air_digest": "0xbffa8a2feff66625acd86e1b70b770a417a594a1a7661dd86edcad1c2dd656d4",
-    "aux_width": 7,
+    "air_digest": "0x4b845410f8f281ebbf5bf5c865ef555f19efc00364f967231756940469fd9856",
+    "aux_width": 8,
     "batch_pow_bits": 8,
     "commit_pow_bits": 8,
     "fri_seed": "0x8cfeff73a050985f7366190c2dffff5200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000084c7e17b076db27888abc677d08dad2f1f6eb85ffe40f7010bffb3740b84a7739a3cb864d6a0fc278c41cd730000000057ffff28e0efff1f0000000000000000feffff01e0efff1f0000000000000000faffff05e0efff1f0000000000000000faffff05e0efff1f0000000000000000faffff05e0efff1f0000000000000000faffff05e0efff1f0000000000000000faffff05e0efff1f0000000000000000fafdfe05",
@@ -76,32 +76,32 @@
     "max_log_arity": 3,
     "num_aux_challenges": 2,
     "num_challenge_values": 3,
-    "num_constraints": 518,
-    "num_periodic_columns": 23,
+    "num_constraints": 470,
+    "num_periodic_columns": 27,
     "num_public_values": 279,
     "num_queries": 2,
     "num_quotient_chunks": 8,
     "ood_pow_bits": 8,
     "opens_next_row": true,
-    "pcs_seed": "0x8cfeff73a050985f7366190cf0e01d0f6917ff160000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c4eb5f3b0b1c6e734b62f8347394a20b6ff8cf100736227733cbbc4c6d0029126f63de0f2784ef57490ad4350000000057ffff28e0efff1f0000000000000000faffff05e0efff1f0000000000000000feffff01e0efff1f0000000000000000fcffff03e0efff1f0000000000000000feffff01e0efff1f0000000000000000feffff01e0efff1f0000000000000000feffff01e0efff1f0000000000000000f8fdfe07",
+    "pcs_seed": "0x8cfeff73a050985f7366190cf0e01d0f6917ff16000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000037a5af48c8dd6737a24f935c0ba47773ca642534dc08b3238a258f7531643d4e6599fc1a906adf6fb0df324f0000000057ffff28e0efff1f0000000000000000faffff05e0efff1f0000000000000000feffff01e0efff1f0000000000000000fcffff03e0efff1f0000000000000000feffff01e0efff1f0000000000000000feffff01e0efff1f0000000000000000feffff01e0efff1f0000000000000000f8fdfe07",
     "query_pow_bits": 8,
-    "stark_seed": "0x43feff3cc8641f3775a8350a53561b2c5b5a27245358212cd8d41727f86f190705ed237a2b7a2f543780a448c6531f394194333e4f15ff300000000000000000000000000000000000000000000000000000000000000000a074375eae5c2b50d0eac82ee898a5177d5ae30259f78f26f6c42808ec9c7312c42c8b3bdc0392229adaa265000000000fffff70e0efff1f0000000000000000e2ffff1de0efff1f0000000000000000e4ffff1be0efff1f000000000000000041feff3ee0efff1f000000000000000000000000e0efff1f0000000000000000d2ffff2de0efff1f0000000000000000f0ffff0fe0efff1f0000000000000000feffff01e0efff1f000000000000000000000000e0efff1f0000000000000000f2ffff0de0efff1f0000000000000000f6fdfe09",
-    "trace_width": 222
+    "stark_seed": "0x43feff3cc8641f3775a8350a53561b2c5b5a27245358212cd8d41727f86f190705ed237a2b7a2f543780a448c6531f394194333e4f15ff300000000000000000000000000000000000000000000000000000000000000000a074375eae5c2b50d0eac82ee898a5177d5ae30259f78f26f6c42808ec9c7312c42c8b3bdc0392229adaa265000000000fffff70e0efff1f0000000000000000e2ffff1de0efff1f0000000000000000e4ffff1be0efff1f000000000000000073feff0ce0efff1f000000000000000000000000e0efff1f0000000000000000caffff35e0efff1f0000000000000000f0ffff0fe0efff1f0000000000000000feffff01e0efff1f000000000000000000000000e0efff1f0000000000000000f0ffff0fe0efff1f0000000000000000f6fdfe09",
+    "trace_width": 197
   },
   "contract": "DkimEmailTestVerifier",
-  "field_layout_count": 3952,
+  "field_layout_count": 3712,
   "pcs": {
     "commitments": [
-      "0x2c353a2a3f63a2ba30ba9e753a307d4037a4f7cb1700d7dbcfd868e69268bca7",
-      "0x00bac8696bedf1cfd23dd5e78c82189fa190a933e05794eb580426a12838fad0",
-      "0x6c9a41657a3a16600d6e5fc979d0e61a2f31658ee18257f4b70e674cc038d456"
+      "0xc82d6f42d70da207b936e96779ede2d8bf5a2a1175472172a3d47f44d0c62808",
+      "0x6c960415312e7e7f16645e84964c203a8beccb82346690de6c974e182efca4df",
+      "0x9c6d0178be505eb3df43cdda255226787af8a465c4a836b588d19253346e6265"
     ],
-    "points": "0xcdf16c3216d1c31e1b107b55d65fb865500f7e76ad555621bb6ecf76dca0d77af100341dbf6caa60",
-    "proof_offset": 11280,
-    "transcript_state": "0x9c81e36ad0f30bb71c877668615f887687b2f30364d2db47bfc8f40ce5435a00"
+    "points": "0x56c15041f7c43468add9897c58ef2102a819ed7b6b848845edce2e1d061dd55e55afc6638bf13168",
+    "proof_offset": 10480,
+    "transcript_state": "0x74082ac048dadaaeed2d604752492a44aae49d041044d24ab3eef017b2e75000"
   },
   "plonky3_rev": "0d803737b681774186cd283b1fd2d8e493655c82",
-  "proof_bytes": 21008,
+  "proof_bytes": 20048,
   "proofs": [
     {
       "file": "proof_0.bin",
@@ -682,56 +682,56 @@
       100
     ],
     "opened_aux_local": [
-      9880,
-      10580
+      8880,
+      9680
     ],
     "opened_aux_next": [
-      10580,
-      11280
+      9680,
+      10480
     ],
     "opened_quotient": [
-      8980,
-      9780
+      7980,
+      8780
     ],
     "opened_random": [
-      9780,
-      9880
+      8780,
+      8880
     ],
     "opened_trace_local": [
       100,
-      4540
+      4040
     ],
     "opened_trace_next": [
-      4540,
-      8980
+      4040,
+      7980
     ],
     "pcs_batch_pow": [
-      11780,
-      11784
+      10980,
+      10984
     ],
     "pcs_commit_phase": [
-      11784,
-      11964
+      10984,
+      11164
     ],
     "pcs_final_poly": [
-      11964,
-      12044
+      11164,
+      11244
     ],
     "pcs_fri_openings": [
-      17590,
-      21008
+      16630,
+      20048
     ],
     "pcs_input_openings": [
-      12048,
-      17590
+      11248,
+      16630
     ],
     "pcs_query_pow": [
-      12044,
-      12048
+      11244,
+      11248
     ],
     "pcs_random_openings": [
-      11280,
-      11780
+      10480,
+      10980
     ],
     "quotient_commitment": [
       32,
